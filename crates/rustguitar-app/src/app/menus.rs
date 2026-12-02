@@ -162,7 +162,7 @@ impl App {
             self.add_track();
         }
         if item_enabled(ui, self.doc.song.tracks.len() > 1, "Remove track", "") {
-            self.remove_track();
+            self.remove_track(self.editor.caret.track);
         }
         ui.separator();
         if item(ui, "Properties / tuning…", "") {
@@ -251,13 +251,20 @@ impl App {
         ui.separator();
         ui.weak("Output");
         let synth_selected = self.settings.midi_port.is_none();
-        if ui.radio(synth_selected, "Built-in synthesizer (SoundFont)").clicked() {
+        let sf_name = self.settings.soundfont.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let sf_label = match &sf_name {
+            Some(n) => format!("SoundFont: {n}"),
+            None => "SoundFont (none chosen yet)".to_string(),
+        };
+        if ui.add_enabled(sf_name.is_some(), egui::RadioButton::new(synth_selected, sf_label)).clicked() {
             self.settings.midi_port = None;
             self.reopen_output();
         }
         for port in tg_player::list_ports() {
             let sel = self.settings.midi_port.as_deref() == Some(port.as_str());
-            if ui.radio(sel, format!("MIDI: {port}")).clicked() {
+            let label =
+                if tg_player::is_system_synth(&port) { "Windows synthesizer (no SoundFont)".to_string() } else { format!("MIDI: {port}") };
+            if ui.radio(sel, label).on_hover_text(&port).clicked() {
                 self.settings.midi_port = Some(port);
                 self.reopen_output();
             }
@@ -295,6 +302,18 @@ impl App {
         ui.separator();
         if ui.checkbox(&mut self.settings.dark, "Dark mode").changed() {
             ui_kit::set_dark(ui.ctx(), self.settings.dark);
+        }
+    }
+
+    /// Stop using a SoundFont: play through the system synthesizer.
+    pub(super) fn use_system_synth(&mut self) {
+        match tg_player::system_synth_port() {
+            Some(port) => {
+                self.settings.midi_port = Some(port);
+                self.reopen_output();
+                self.notes.info("Now playing through the Windows synthesizer");
+            }
+            None => self.notes.error("No system synthesizer", "This computer has no built-in MIDI synthesizer to switch to."),
         }
     }
 

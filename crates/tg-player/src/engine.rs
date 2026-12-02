@@ -36,6 +36,7 @@ pub struct Engine {
     playing: bool,
     speed: f64,
     metronome: bool,
+    metronome_gain: f32,
     loop_range: Option<(f64, f64)>,
     track_enabled: Arc<[bool]>,
     /// Track owning each sounding (channel, key), `NO_TRACK` when silent.
@@ -62,6 +63,7 @@ impl Engine {
             playing: false,
             speed: 1.0,
             metronome: false,
+            metronome_gain: 1.0,
             loop_range: None,
             track_enabled: Arc::from(Vec::new()),
             active: Box::new([NO_TRACK; 16 * 128]),
@@ -136,6 +138,7 @@ impl Engine {
             }
             Command::SetSpeed(s) => self.speed = s.clamp(0.05, 4.0),
             Command::SetMetronome(on) => self.metronome = on,
+            Command::SetMetronomeVolume(g) => self.metronome_gain = g.clamp(0.0, 1.5),
             Command::SetLoop(range) => self.loop_range = range,
             Command::SetTracks(enabled) => {
                 self.track_enabled = enabled;
@@ -191,12 +194,26 @@ impl Engine {
         }
     }
 
+    /// Click velocity after the metronome volume (0 = silent click).
+    fn click_velocity(&self, base: u8) -> u8 {
+        (base as f32 * self.metronome_gain).round().clamp(0.0, 127.0) as u8
+    }
+
     fn dispatch(&mut self, track: u16, msg: MidiMessage, at: f64, emit: &mut impl FnMut(f64, MidiMessage)) {
         match msg {
-            MidiMessage::NoteOn { channel, key, .. } => {
+            MidiMessage::NoteOn { channel, key, velocity } => {
                 if !self.track_on(track) {
                     return;
                 }
+                let msg = if track == METRONOME_TRACK {
+                    let velocity = self.click_velocity(velocity);
+                    if velocity == 0 {
+                        return;
+                    }
+                    MidiMessage::NoteOn { channel, key, velocity }
+                } else {
+                    msg
+                };
                 let i = (channel as usize & 15) * 128 + (key as usize & 127);
                 if self.active[i] != NO_TRACK {
                     emit(at, MidiMessage::NoteOff { channel, key });
@@ -245,6 +262,7 @@ impl Engine {
         let mut t = 0.0;
 
         // Count-in clicks before the music starts.
+        let accent_click = self.click_velocity(110);
         if let Some(ci) = &mut self.count_in {
             let total = ci.beats as f64 * ci.beat_seconds;
             let from = ci.elapsed;
@@ -253,7 +271,7 @@ impl Engine {
                 let bt = ci.next_click as f64 * ci.beat_seconds;
                 let key = if ci.next_click == 0 { 76 } else { 77 };
                 let off = ((bt - from) / self.speed).max(0.0);
-                emit(off, MidiMessage::NoteOn { channel: 9, key, velocity: 110 });
+                emit(off, MidiMessage::NoteOn { channel: 9, key, velocity: accent_click });
                 emit(off + ci.beat_seconds / self.speed * 0.5, MidiMessage::NoteOff { channel: 9, key });
                 ci.next_click += 1;
             }
@@ -460,6 +478,25 @@ mod tests {
         collect(&mut e, 0.0137, 2.0);
         assert_eq!(e.shared.loop_passes.load(Ordering::Acquire), 2, "wrapped at 1 s and 2 s");
         assert_eq!(e.shared.finished.load(Ordering::Acquire), 0, "looping never finishes");
+    }
+
+    #[test]
+    fn metronome_volume_scales_click_velocity_live() {
+        let mut e = engine_with(&quarter_song());
+        e.apply(Command::SetMetronome(true), &mut |_, _| {});
+        e.apply(Command::SetMetronomeVolume(0.5), &mut |_, _| {});
+        e.apply(Command::Play { from: Some(0.0), count_in: None }, &mut |_, _| {});
+        let clicks: Vec<u8> = collect(&mut e, 0.01, 1.2)
+            .into_iter()
+            .filter_map(|(_, m)| match m {
+                MidiMessage::NoteOn { channel: 9, velocity, .. } => Some(velocity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clicks[0], 55, "accent 110 at half volume");
+        e.apply(Command::SetMetronomeVolume(0.0), &mut |_, _| {});
+        let silent = collect(&mut e, 0.01, 0.8).into_iter().filter(|(_, m)| matches!(m, MidiMessage::NoteOn { channel: 9, .. })).count();
+        assert_eq!(silent, 0, "muted clicks send nothing");
     }
 
     #[test]

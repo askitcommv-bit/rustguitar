@@ -75,7 +75,8 @@ pub struct ScoreView {
 
 pub enum ScoreAction {
     /// A click on a beat; `extend` = Shift held or a drag (extend the selection).
-    SetCaret { track: usize, measure: usize, beat: usize, string: Option<u8>, extend: bool },
+    /// `jump`: a plain click (no drag, no Shift); while playing, playback moves there.
+    SetCaret { track: usize, measure: usize, beat: usize, string: Option<u8>, extend: bool, jump: bool },
     /// Chosen from the right-click menu.
     Command(ScoreCommand),
 }
@@ -183,8 +184,14 @@ impl ScoreView {
             let shift = ui.input(|i| i.modifiers.shift);
             if resp.drag_started_by(egui::PointerButton::Primary) {
                 if let Some((hit, beat)) = ui.input(|i| i.pointer.press_origin()).and_then(hit_at) {
-                    action =
-                        Some(ScoreAction::SetCaret { track: hit.track, measure: hit.measure, beat, string: hit.string, extend: shift });
+                    action = Some(ScoreAction::SetCaret {
+                        track: hit.track,
+                        measure: hit.measure,
+                        beat,
+                        string: hit.string,
+                        extend: shift,
+                        jump: false,
+                    });
                     self.drag = Some((hit.track, (hit.measure, beat)));
                 }
             } else if resp.dragged_by(egui::PointerButton::Primary) {
@@ -192,13 +199,20 @@ impl ScoreView {
                     && hit.track == track
                     && (hit.measure, beat) != last
                 {
-                    action = Some(ScoreAction::SetCaret { track, measure: hit.measure, beat, string: None, extend: true });
+                    action = Some(ScoreAction::SetCaret { track, measure: hit.measure, beat, string: None, extend: true, jump: false });
                     self.drag = Some((track, (hit.measure, beat)));
                 }
             } else if resp.clicked()
                 && let Some((hit, beat)) = resp.interact_pointer_pos().and_then(hit_at)
             {
-                action = Some(ScoreAction::SetCaret { track: hit.track, measure: hit.measure, beat, string: hit.string, extend: shift });
+                action = Some(ScoreAction::SetCaret {
+                    track: hit.track,
+                    measure: hit.measure,
+                    beat,
+                    string: hit.string,
+                    extend: shift,
+                    jump: !shift,
+                });
             }
             if resp.drag_stopped() {
                 self.drag = None;

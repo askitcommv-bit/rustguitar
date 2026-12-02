@@ -61,6 +61,13 @@ impl LoopRegion {
 /// Loop points in seconds of `seq`, a sequence built for exactly the loop's
 /// measures (`BuildOptions::range`): all of it for whole measures, or the
 /// first occurrence of the tick span.
+/// (beat index, fraction through the beat) for an offset into a measure.
+pub fn beat_phase(beat_len: Tick, offset: Tick) -> (u32, f32) {
+    let beat_len = beat_len.max(1);
+    let offset = offset.max(0);
+    ((offset / beat_len) as u32, (offset % beat_len) as f32 / beat_len as f32)
+}
+
 fn loop_seconds(seq: &Sequence, headers: &[MeasureHeader], region: &LoopRegion) -> Option<(f64, f64)> {
     let len = seq.length_seconds;
     let Some((a, b)) = region.span else { return Some((0.0, len)) };
@@ -101,6 +108,7 @@ pub struct Playback {
     requested: Option<BuildKey>,
     pending: Option<Pending>,
     pub metronome: bool,
+    pub metronome_volume: f32,
     pub count_in: bool,
     pub loop_region: Option<LoopRegion>,
     /// Loop the engine is currently set to (applied once its sequence is in).
@@ -144,6 +152,7 @@ impl Playback {
             requested: None,
             pending: None,
             metronome: false,
+            metronome_volume: 1.0,
             count_in: false,
             loop_region: None,
             applied_loop: None,
@@ -166,6 +175,7 @@ impl Playback {
         };
         self.player.open(&out);
         self.player.set_metronome(self.metronome);
+        self.player.set_metronome_volume(self.metronome_volume);
     }
 
     pub fn status(&self) -> &Status {
@@ -205,26 +215,43 @@ impl Playback {
             let fresh = self.built_revision == 0;
             self.built_revision = r.revision;
             self.built_range = r.opts_range;
-            self.player.set_sequence(r.seq, if fresh { Some(0.0) } else { pos });
-            self.apply_loop(song);
+            let pos = if fresh { Some(0.0) } else { pos };
+            self.player.set_sequence(r.seq, pos);
+            self.apply_loop(song, pos);
             if let Some(Pending::Play { measure, tick }) = self.pending.take() {
                 self.start_at(song, measure, tick);
             }
         }
         // A new span inside the same measures needs no rebuild, only new loop points.
         if self.applied_loop != self.loop_region && self.built_range == self.loop_region.map(|l| l.measure_range()) {
-            self.apply_loop(song);
+            let pos = Some(self.player.position());
+            self.apply_loop(song, pos);
         }
         self.run_trainer();
         self.player.poll()
     }
 
-    fn apply_loop(&mut self, song: &Song) {
+    /// Install the loop points. `pos` is where playback continues in the
+    /// current sequence (`None` = unknown). When the loop moved while playing
+    /// and that position is outside it, playback jumps to the new loop's start
+    /// (otherwise it would play on to the old spot first), and the trainer
+    /// starts over for the new passage.
+    fn apply_loop(&mut self, song: &Song, pos: Option<f64>) {
         let seconds = self.loop_region.and_then(|l| loop_seconds(self.player.sequence(), &song.headers, &l));
         self.player.set_loop(seconds);
+        let moved = self.applied_loop.is_some() && self.applied_loop != self.loop_region;
         self.applied_loop = self.loop_region;
         if self.loop_region.is_none() {
             self.stop_trainer();
+            return;
+        }
+        if moved && self.player.is_playing() {
+            if let Some((a, b)) = seconds
+                && pos.is_none_or(|p| p < a || p >= b)
+            {
+                self.player.seek(a);
+            }
+            self.restart_trainer(song);
         }
     }
 
@@ -313,6 +340,20 @@ impl Playback {
         self.player.play(Some(from), count_in);
     }
 
+    /// While playing: continue from a score position right away (no count-in,
+    /// trainer keeps its progress). Inside a loop only positions in the loop
+    /// are reachable; elsewhere playback goes to the loop's start.
+    pub fn jump_to(&mut self, song: &Song, measure: usize, tick: Tick) {
+        let seq = self.player.sequence().clone();
+        let (measure, tick) = match self.loop_region {
+            Some(l) if !l.contains(measure, tick) => l.start(song),
+            _ => (measure, tick),
+        };
+        if let Some(exp) = seq.expanded_tick(&song.headers, measure, tick, seq.tempo_map.tick_at(self.player.position())) {
+            self.player.seek(seq.tempo_map.seconds_at(exp));
+        }
+    }
+
     pub fn pause(&mut self) {
         self.pending = None;
         self.player.pause();
@@ -337,6 +378,23 @@ impl Playback {
     pub fn set_metronome(&mut self, on: bool) {
         self.metronome = on;
         self.player.set_metronome(on);
+    }
+
+    pub fn set_metronome_volume(&mut self, gain: f32) {
+        self.metronome_volume = gain.clamp(0.0, 1.5);
+        self.player.set_metronome_volume(self.metronome_volume);
+    }
+
+    /// Where the beat is, for visuals: (beat index in the measure, fraction
+    /// 0..1 through that beat). `None` while stopped.
+    pub fn beat_phase(&self, song: &Song) -> Option<(u32, f32)> {
+        // during the count-in the position is held at the start
+        if !self.player.is_playing() || self.player.is_counting_in() {
+            return None;
+        }
+        let (m, tick) = self.score_position(song)?;
+        let h = song.headers.get(m)?;
+        Some(beat_phase(h.time_signature.beat_length(), tick - h.start))
     }
 
     /// Mute/solo resolution, applied live.
@@ -406,6 +464,13 @@ mod tests {
         let mut s = Song::new_default();
         s.push_measure();
         s
+    }
+
+    #[test]
+    fn beat_phase_counts_beats_in_the_measure() {
+        assert_eq!(beat_phase(QUARTER, 0), (0, 0.0));
+        assert_eq!(beat_phase(QUARTER, QUARTER * 2 + QUARTER / 4), (2, 0.25));
+        assert_eq!(beat_phase(0, 5).0, 5, "degenerate beat length doesn't divide by zero");
     }
 
     fn seq_for(song: &Song, region: &LoopRegion) -> Sequence {

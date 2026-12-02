@@ -137,6 +137,24 @@ impl Document {
         self.revision = next_revision();
     }
 
+    /// Turn a series of `tweak`s made since `before` (e.g. while a dialog was
+    /// open and applying changes live) into one undo step. Nothing is
+    /// recorded if the song ended up unchanged.
+    pub fn record_since(&mut self, label: &'static str, before: Song) {
+        if *self.song == before {
+            return;
+        }
+        let after = Snapshot::Full(Box::new((*self.song).clone()));
+        self.push(UndoEntry { label, before: Snapshot::Full(Box::new(before)), after });
+    }
+
+    /// Put the song back to `before` after live tweaks were cancelled.
+    pub fn revert_to(&mut self, before: Song) {
+        if *self.song != before {
+            self.tweak(|s| *s = before);
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

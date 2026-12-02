@@ -20,6 +20,8 @@ pub struct Settings {
     pub multi_track: bool,
     pub dark: bool,
     pub metronome: bool,
+    /// Click loudness (gain on the click velocities): 0.0 ..= 1.5, 1.0 = default.
+    pub metronome_volume: f32,
     pub count_in: bool,
     pub follow: bool,
     pub master_volume: f32,
@@ -41,6 +43,7 @@ impl Default for Settings {
             multi_track: false,
             dark: false,
             metronome: false,
+            metronome_volume: 1.0,
             count_in: false,
             follow: true,
             master_volume: 0.6,

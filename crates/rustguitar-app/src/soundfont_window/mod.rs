@@ -27,6 +27,8 @@ const BROWSER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub enum Action {
     /// Switch the built-in synthesizer to this SoundFont.
     Use(PathBuf),
+    /// Stop using SoundFonts: play through the system's own synthesizer.
+    UseSystemSynth,
     /// A preview is starting: pause the song so the two don't play over each other.
     StopPlayback,
     Info(String),
@@ -38,8 +40,11 @@ pub enum Action {
 
 /// What the window needs from the app each frame.
 pub struct Context<'a> {
-    /// The SoundFont the synthesizer uses now.
+    /// The SoundFont the synthesizer uses now (`None` when playing through a
+    /// MIDI port, e.g. the system synthesizer).
     pub current: Option<&'a Path>,
+    /// Playing through the system synthesizer (no SoundFont).
+    pub system_synth: bool,
     pub song: &'a Song,
     /// Where a preview of the song starts.
     pub from_measure: usize,
@@ -274,6 +279,7 @@ impl SoundFontWindow {
 
     fn recommended(&mut self, ui: &mut Ui, t: Tokens, c: &Context, out: &mut Vec<Action>) {
         ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+            self.system_synth_card(ui, t, c, out);
             for entry in CATALOGUE {
                 self.entry_card(ui, t, c, entry, out);
             }
@@ -369,6 +375,32 @@ impl SoundFontWindow {
     }
 
     /// The non-catalogue SoundFonts on disk, plus the one in use if it lives somewhere else.
+    /// "No SoundFont": the way back to the system synthesizer.
+    fn system_synth_card(&mut self, ui: &mut Ui, t: Tokens, c: &Context, out: &mut Vec<Action>) {
+        if !cfg!(windows) {
+            return;
+        }
+        card(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("No SoundFont").strong().color(t.text));
+                    ui.label(
+                        RichText::new("Play through Windows' built-in synthesizer. Nothing to download, but it sounds plainer.")
+                            .small()
+                            .color(t.text_muted),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if c.system_synth {
+                        ui.label(RichText::new("In use").color(t.success));
+                    } else if ui.add(primary(t, "Use")).on_hover_text("Stop using a SoundFont").clicked() {
+                        out.push(Action::UseSystemSynth);
+                    }
+                });
+            });
+        });
+    }
+
     fn other_soundfonts(&self, current: Option<&Path>) -> Vec<PathBuf> {
         let mut v = self.others.clone();
         let known = |key: &PathBuf| self.keys.values().any(|k| k == key);

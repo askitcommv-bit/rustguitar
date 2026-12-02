@@ -25,6 +25,8 @@ pub enum Command {
     Seek(f64),
     SetSpeed(f64),
     SetMetronome(bool),
+    /// Click loudness as a gain on the click velocities (1.0 = default, 0..=1.5).
+    SetMetronomeVolume(f32),
     /// Loop between two positions (seconds), or play through.
     SetLoop(Option<(f64, f64)>),
     /// Per-track audibility (mute/solo already resolved).

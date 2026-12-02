@@ -132,12 +132,38 @@ impl App {
             ui.label(RichText::new(format!("♩ {bpm:.0}")).color(t.text_muted)).on_hover_text("Tempo at the playing measure");
             ui.add_space(6.0);
         }
-        let mut met = self.playback.metronome;
-        if widgets::icon_toggle(ui, &mut met, Icon::Metronome, "Metronome (Ctrl+M)").changed() {
-            self.playback.set_metronome(met);
-        }
+        self.metronome_button(ui);
         widgets::icon_toggle(ui, &mut self.playback.count_in, Icon::CountIn, "Count-in before playing");
         self.loop_controls(ui, compact);
+    }
+
+    /// Metronome toggle. Right-click sets the click volume; while playing,
+    /// the button pulses on every beat (stronger on the downbeat).
+    fn metronome_button(&mut self, ui: &mut Ui) {
+        let mut met = self.playback.metronome;
+        let tip = format!("Metronome (Ctrl+M), volume {:.0}%. Right-click for volume.", self.playback.metronome_volume * 100.0);
+        let r = widgets::icon_toggle(ui, &mut met, Icon::Metronome, &tip);
+        if r.changed() {
+            self.playback.set_metronome(met);
+        }
+        if let Some((beat, frac)) = self.playback.beat_phase(&self.doc.song) {
+            widgets::beat_pulse(ui, r.rect, beat == 0, frac);
+        }
+        r.context_menu(|ui| {
+            ui.set_min_width(190.0);
+            let mut on = self.playback.metronome;
+            if ui.checkbox(&mut on, "Metronome").changed() {
+                self.playback.set_metronome(on);
+            }
+            let mut pct = self.playback.metronome_volume * 100.0;
+            let slider = egui::Slider::new(&mut pct, 0.0..=150.0).step_by(5.0).suffix("%").text("Volume");
+            if ui.add(slider).changed() {
+                self.playback.set_metronome_volume(pct / 100.0);
+            }
+            if ui.button("Reset to 100%").clicked() {
+                self.playback.set_metronome_volume(1.0);
+            }
+        });
     }
 
     /// Right side of the top bar. Called in a right-to-left layout, so the

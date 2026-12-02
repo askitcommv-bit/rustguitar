@@ -27,6 +27,17 @@ pub fn list_ports() -> Vec<String> {
     out.ports().iter().filter_map(|p| out.port_name(p).ok()).collect()
 }
 
+/// Whether a MIDI port is the operating system's own software synthesizer
+/// (Windows: Microsoft GS Wavetable Synth), i.e. sound without a SoundFont.
+pub fn is_system_synth(port: &str) -> bool {
+    port.contains("Microsoft GS Wavetable")
+}
+
+/// The system synthesizer's port name, if there is one.
+pub fn system_synth_port() -> Option<String> {
+    list_ports().into_iter().find(|p| is_system_synth(p))
+}
+
 impl MidiPortBackend {
     pub(crate) fn start(shared: Arc<Shared>, port: Option<&str>) -> Result<(MidiPortBackend, Link), String> {
         let out = midir::MidiOutput::new("RustGuitar").map_err(|e| e.to_string())?;

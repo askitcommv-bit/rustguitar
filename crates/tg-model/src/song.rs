@@ -478,6 +478,43 @@ impl Song {
         self.insert_measure(n);
     }
 
+    /// Move a track to another position in the track list.
+    pub fn move_track(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tracks.len() || to >= self.tracks.len() || from == to {
+            return false;
+        }
+        let t = self.tracks.remove(from);
+        self.tracks.insert(to, t);
+        true
+    }
+
+    /// Copy a track (music, tuning, sound) right after it. The copy gets its
+    /// own channel so its mixer settings are independent. Returns its index.
+    pub fn duplicate_track(&mut self, index: usize) -> Option<usize> {
+        let mut copy = self.tracks.get(index)?.clone();
+        let id = self.next_channel_id();
+        let mut channel = self.channel(copy.channel_id).cloned().unwrap_or_else(|| Channel::new(id, 25));
+        channel.id = id;
+        self.channels.push(channel);
+        copy.channel_id = id;
+        copy.name = format!("{} (copy)", copy.name);
+        copy.solo = false;
+        self.tracks.insert(index + 1, copy);
+        Some(index + 1)
+    }
+
+    /// Remove a track (never the last one) and its channel if no other track uses it.
+    pub fn remove_track(&mut self, index: usize) -> bool {
+        if index >= self.tracks.len() || self.tracks.len() <= 1 {
+            return false;
+        }
+        let id = self.tracks.remove(index).channel_id;
+        if !self.tracks.iter().any(|t| t.channel_id == id) {
+            self.channels.retain(|c| c.id != id);
+        }
+        true
+    }
+
     pub fn remove_measure(&mut self, index: usize) {
         if index >= self.headers.len() || self.headers.len() <= 1 {
             return;
@@ -592,5 +629,49 @@ pub fn fill_with_rests(m: &mut Measure, start: Tick, length: Tick) {
     for d in Duration::split(length) {
         m.beats.push(Beat::rest(pos, d));
         pos += d.ticks();
+    }
+}
+
+#[cfg(test)]
+mod track_list_tests {
+    use super::*;
+
+    fn three_tracks() -> Song {
+        let mut s = Song::new_default();
+        for name in ["B", "C"] {
+            let id = s.next_channel_id();
+            s.channels.push(Channel::new(id, 33));
+            let mut t = s.tracks[0].clone();
+            t.name = name.into();
+            t.channel_id = id;
+            s.tracks.push(t);
+        }
+        s.tracks[0].name = "A".into();
+        s
+    }
+
+    fn names(s: &Song) -> Vec<&str> {
+        s.tracks.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn move_duplicate_remove() {
+        let mut s = three_tracks();
+        assert!(s.move_track(2, 0));
+        assert_eq!(names(&s), ["C", "A", "B"]);
+        assert!(!s.move_track(0, 9));
+
+        let i = s.duplicate_track(1).unwrap();
+        assert_eq!(names(&s), ["C", "A", "A (copy)", "B"]);
+        assert_ne!(s.tracks[i].channel_id, s.tracks[1].channel_id, "own channel");
+        assert_eq!(s.channel(s.tracks[i].channel_id).unwrap().program, s.channel(s.tracks[1].channel_id).unwrap().program);
+
+        let copy_channel = s.tracks[i].channel_id;
+        assert!(s.remove_track(i));
+        assert!(s.channel(copy_channel).is_none(), "unused channel removed");
+        while s.tracks.len() > 1 {
+            assert!(s.remove_track(0));
+        }
+        assert!(!s.remove_track(0), "last track stays");
     }
 }

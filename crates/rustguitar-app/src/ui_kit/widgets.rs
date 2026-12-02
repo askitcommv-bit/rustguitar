@@ -79,6 +79,22 @@ fn icon_widget(ui: &mut Ui, icon: Icon, on: bool, enabled: bool, size: f32) -> R
     r
 }
 
+/// A flash around `rect` at the start of each beat that fades out over the
+/// first third of the beat. `frac` is the position inside the beat (0..1);
+/// the downbeat flashes in the accent colour and a little larger.
+pub fn beat_pulse(ui: &Ui, rect: egui::Rect, downbeat: bool, frac: f32) {
+    let strength = (1.0 - frac / 0.33).clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return;
+    }
+    let t = Tokens::of(ui);
+    let color = if downbeat { t.accent } else { t.text_muted };
+    let grow = if downbeat { 3.0 } else { 1.5 } * strength;
+    let p = ui.painter();
+    p.rect_filled(rect.expand(grow), 7.0, color.gamma_multiply(0.22 * strength));
+    p.rect_stroke(rect.expand(grow), 7.0, egui::Stroke::new(1.5, color.gamma_multiply(strength)), egui::StrokeKind::Outside);
+}
+
 /// Small muted uppercase label above a group of controls.
 pub fn section(ui: &mut Ui, title: &str) {
     let t = Tokens::of(ui);

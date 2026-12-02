@@ -29,6 +29,24 @@ impl App {
     pub(super) fn toggle_loop_selection(&mut self) {
         let region = self.selection_loop_region();
         self.playback.loop_region = if self.playback.loop_region == Some(region) { None } else { Some(region) };
+        self.loop_seen_span = self.editor.span(&self.doc.song);
+    }
+
+    /// While a loop is on, making a new selection moves the loop to it, once
+    /// the mouse button is released (not on every step of a drag). Clicking
+    /// without selecting, or editing the range by hand, leaves the loop alone.
+    pub(super) fn loop_follows_selection(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.primary_down()) {
+            return;
+        }
+        let span = self.editor.span(&self.doc.song);
+        if span == self.loop_seen_span {
+            return;
+        }
+        self.loop_seen_span = span;
+        if span.is_some() && self.playback.loop_region.is_some() {
+            self.playback.loop_region = Some(self.selection_loop_region());
+        }
     }
 
     /// A choice from the score's right-click menu.
@@ -80,7 +98,7 @@ impl App {
             .show(|ui| self.trainer_panel(ui));
 
         if let Some(tr) = self.playback.trainer() {
-            let text = format!("Loop {} · {:.0} BPM", tr.passes() + 1, tr.bpm());
+            let text = format!("Loop {} · {:.0} BPM · {:.0}%", tr.passes() + 1, tr.bpm(), tr.speed() * 100.0);
             let tip = if tr.done() {
                 "Speed trainer: target speed reached".to_string()
             } else {

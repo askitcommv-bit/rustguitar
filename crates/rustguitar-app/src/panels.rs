@@ -23,6 +23,9 @@ pub enum PanelAction {
     ChannelBalance(u16, u8),
     TrackProperties(usize),
     AddTrack,
+    DuplicateTrack(usize),
+    MoveTrack { from: usize, to: usize },
+    RemoveTrack(usize),
     InsertBeat,
     DeleteNote,
 }
@@ -208,6 +211,7 @@ fn track_row(
     if resp.double_clicked() {
         out.push(PanelAction::TrackProperties(ti));
     }
+    track_menu(&resp, song, track, ti, out);
     let x = |dx: f32| row.min.x + dx;
     let cy = row.center().y;
     let name_rect = Rect::from_min_max(pos2(x(col::NAME), row.min.y), pos2(x(col::INSTRUMENT - 10.0), row.max.y));
@@ -389,4 +393,47 @@ pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8
         let f = if p.x < nut_x { 0 } else { (((p.x - nut_x) / fw).floor() as usize + 1).min(frets) };
         out.push(PanelAction::Fret { string: s as u8 + 1, fret: f as u8 });
     }
+}
+
+/// Right-click menu of a track row.
+fn track_menu(resp: &egui::Response, song: &Song, track: &Track, ti: usize, out: &mut Vec<PanelAction>) {
+    resp.context_menu(|ui| {
+        ui.set_min_width(170.0);
+        if ui.button("Properties / tuning…").clicked() {
+            out.push(PanelAction::SelectTrack(ti));
+            out.push(PanelAction::TrackProperties(ti));
+            ui.close();
+        }
+        let mut mute = track.mute;
+        if ui.checkbox(&mut mute, "Mute").changed() {
+            out.push(PanelAction::TrackMute(ti, mute));
+        }
+        let mut solo = track.solo;
+        if ui.checkbox(&mut solo, "Solo").changed() {
+            out.push(PanelAction::TrackSolo(ti, solo));
+        }
+        ui.separator();
+        if ui.button("Add track").clicked() {
+            out.push(PanelAction::AddTrack);
+            ui.close();
+        }
+        if ui.button("Duplicate track").clicked() {
+            out.push(PanelAction::DuplicateTrack(ti));
+            ui.close();
+        }
+        let n = song.tracks.len();
+        if ui.add_enabled(ti > 0, egui::Button::new("Move up")).clicked() {
+            out.push(PanelAction::MoveTrack { from: ti, to: ti - 1 });
+            ui.close();
+        }
+        if ui.add_enabled(ti + 1 < n, egui::Button::new("Move down")).clicked() {
+            out.push(PanelAction::MoveTrack { from: ti, to: ti + 1 });
+            ui.close();
+        }
+        ui.separator();
+        if ui.add_enabled(n > 1, egui::Button::new("Remove track")).clicked() {
+            out.push(PanelAction::RemoveTrack(ti));
+            ui.close();
+        }
+    });
 }

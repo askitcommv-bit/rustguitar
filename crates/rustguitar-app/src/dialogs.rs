@@ -6,7 +6,7 @@ use tg_model::*;
 
 pub enum Dialog {
     SongInfo(SongInfo),
-    Track { index: usize, draft: Track, channel: Channel },
+    Track { index: usize, props: TrackProps, channel: Channel },
     Tempo { measure: usize, bpm: f32, to_end: bool },
     TimeSignature { measure: usize, numerator: u8, denominator: NoteValue, to_end: bool },
     KeySignature { measure: usize, key: i8, clef: Clef, to_end: bool },
@@ -17,14 +17,77 @@ pub enum Dialog {
     About,
 }
 
+/// The editable properties of a track (everything except its music), so the
+/// track dialog never copies or compares the measures.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackProps {
+    pub name: String,
+    pub color: Color,
+    pub offset: i8,
+    pub max_fret: u8,
+    pub strings: Vec<GuitarString>,
+}
+
+impl TrackProps {
+    pub fn of(t: &Track) -> Self {
+        TrackProps { name: t.name.clone(), color: t.color, offset: t.offset, max_fret: t.max_fret, strings: t.strings.clone() }
+    }
+
+    /// Write back; notes on strings that no longer exist are dropped.
+    pub fn apply_to(&self, t: &mut Track) {
+        t.name = self.name.clone();
+        t.color = self.color;
+        t.offset = self.offset;
+        t.max_fret = self.max_fret;
+        if t.strings != self.strings {
+            t.strings = self.strings.clone();
+            let n = self.strings.len() as u8;
+            for m in &mut t.measures {
+                for b in &mut m.beats {
+                    for v in &mut b.voices {
+                        v.notes.retain(|note| note.string <= n);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub enum DialogResult {
     SongInfo(SongInfo),
-    Track { index: usize, draft: Track, channel: Channel },
-    Tempo { measure: usize, bpm: f32, to_end: bool },
-    TimeSignature { measure: usize, ts: TimeSignature, to_end: bool },
-    KeySignature { measure: usize, key: i8, clef: Clef, to_end: bool },
-    Repeat { measure: usize, open: bool, close: u8, alternatives: u16 },
-    Marker { measure: usize, marker: Option<Marker> },
+    /// Applied as the user edits (`commit` = false) and once more on OK (`commit` = true).
+    Track {
+        index: usize,
+        props: TrackProps,
+        channel: Channel,
+        commit: bool,
+    },
+    Tempo {
+        measure: usize,
+        bpm: f32,
+        to_end: bool,
+    },
+    TimeSignature {
+        measure: usize,
+        ts: TimeSignature,
+        to_end: bool,
+    },
+    KeySignature {
+        measure: usize,
+        key: i8,
+        clef: Clef,
+        to_end: bool,
+    },
+    Repeat {
+        measure: usize,
+        open: bool,
+        close: u8,
+        alternatives: u16,
+    },
+    Marker {
+        measure: usize,
+        marker: Option<Marker>,
+    },
     BeatText(String),
 }
 
@@ -75,11 +138,16 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool) -> Option<Dial
                         result = Some(DialogResult::SongInfo(info.clone()));
                     }
                 }
-                Dialog::Track { index, draft, channel } => {
-                    track_form(ui, draft, channel);
+                Dialog::Track { index, props, channel } => {
+                    let before = (props.clone(), channel.clone());
+                    track_form(ui, props, channel);
+                    if (props.clone(), channel.clone()) != before {
+                        result = Some(DialogResult::Track { index: *index, props: props.clone(), channel: channel.clone(), commit: false });
+                    }
+                    ui.weak("Changes apply as you make them; Cancel puts them back.");
                     ok = buttons(ui, close);
                     if ok {
-                        result = Some(DialogResult::Track { index: *index, draft: draft.clone(), channel: channel.clone() });
+                        result = Some(DialogResult::Track { index: *index, props: props.clone(), channel: channel.clone(), commit: true });
                     }
                 }
                 Dialog::Tempo { measure, bpm, to_end } => {
@@ -221,7 +289,7 @@ fn buttons(ui: &mut egui::Ui, close: &mut bool) -> bool {
     ok
 }
 
-fn track_form(ui: &mut egui::Ui, t: &mut Track, ch: &mut Channel) {
+fn track_form(ui: &mut egui::Ui, t: &mut TrackProps, ch: &mut Channel) {
     egui::Grid::new("track").num_columns(2).show(ui, |ui| {
         ui.label("Name");
         ui.text_edit_singleline(&mut t.name);

@@ -13,7 +13,7 @@ mod trainer;
 
 pub use command::{Command, CountIn};
 pub use engine::Engine;
-pub use midiport::list_ports;
+pub use midiport::{is_system_synth, list_ports, system_synth_port};
 pub use shared::Shared;
 pub use trainer::{Amount, SpeedRamp, Trainer};
 
@@ -201,6 +201,11 @@ impl Player {
 
     pub fn set_metronome(&mut self, on: bool) {
         self.send(Command::SetMetronome(on));
+    }
+
+    /// Click loudness, 0.0 (silent) ..= 1.5, 1.0 = default. Applies at once.
+    pub fn set_metronome_volume(&mut self, gain: f32) {
+        self.send(Command::SetMetronomeVolume(gain));
     }
 
     pub fn set_loop(&mut self, range: Option<(f64, f64)>) {

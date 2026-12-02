@@ -49,6 +49,11 @@ pub struct App {
     last_title: String,
     /// Smoothed CPU time of one UI pass (shown in the status bar).
     ui_ms: f32,
+    /// The selection last seen by the loop (see `App::loop_follows_selection`).
+    loop_seen_span: Option<tg_model::Span>,
+    /// The song (and whether it had unsaved changes) when the track dialog
+    /// opened; its edits apply live.
+    track_edit_before: Option<(Song, bool)>,
 }
 
 const SETTINGS_KEY: &str = "rustguitar.settings";
@@ -74,6 +79,7 @@ impl App {
         // behind it (the SoundFont parses on its own thread).
         let mut playback = Playback::new();
         playback.metronome = settings.metronome;
+        playback.metronome_volume = settings.metronome_volume;
         playback.count_in = settings.count_in;
         playback.open_output(settings.soundfont.clone(), settings.midi_port.clone());
         playback.player.set_master_volume(settings.master_volume);
@@ -100,6 +106,8 @@ impl App {
             fret_measure: Default::default(),
             last_title: String::new(),
             ui_ms: 0.0,
+            loop_seen_span: None,
+            track_edit_before: None,
         };
         if let Some(p) = open {
             app.open_path(&p);
@@ -128,6 +136,7 @@ impl App {
                     self.reopen_output();
                     self.notes.info(format!("Now playing with {name}"));
                 }
+                soundfont_window::Action::UseSystemSynth => self.use_system_synth(),
                 soundfont_window::Action::StopPlayback => self.playback.pause(),
                 soundfont_window::Action::Info(text) => self.notes.info(text),
                 soundfont_window::Action::Error { title, detail } => self.notes.error(title, detail),
@@ -551,6 +560,9 @@ impl App {
             }
             PanelAction::TrackProperties(t) => self.open_track_dialog(t),
             PanelAction::AddTrack => self.add_track(),
+            PanelAction::DuplicateTrack(t) => self.duplicate_track(t),
+            PanelAction::MoveTrack { from, to } => self.move_track(from, to),
+            PanelAction::RemoveTrack(t) => self.remove_track(t),
             PanelAction::InsertBeat => self.editor.insert_beat(&mut self.doc),
             PanelAction::DeleteNote => self.editor.delete_note(&mut self.doc),
         }
@@ -590,26 +602,105 @@ impl App {
         self.playback.update_tracks(&self.doc.song);
     }
 
-    fn remove_track(&mut self) {
-        let t = self.editor.caret.track;
-        if self.doc.song.tracks.len() <= 1 {
-            return;
-        }
-        self.doc.edit_song("Remove track", |s| {
-            let id = s.tracks.remove(t).channel_id;
-            if !s.tracks.iter().any(|tr| tr.channel_id == id) {
-                s.channels.retain(|c| c.id != id);
+    fn remove_track(&mut self, t: usize) {
+        if self.doc.edit_song("Remove track", |s| s.remove_track(t)) {
+            if self.editor.caret.track > t {
+                self.editor.caret.track -= 1;
             }
-            true
+            self.after_track_list_change();
+        }
+    }
+
+    fn duplicate_track(&mut self, t: usize) {
+        let mut new = None;
+        self.doc.edit_song("Duplicate track", |s| {
+            new = s.duplicate_track(t);
+            new.is_some()
         });
+        if let Some(i) = new {
+            self.editor.caret.track = i;
+            self.after_track_list_change();
+        }
+    }
+
+    fn move_track(&mut self, from: usize, to: usize) {
+        if self.doc.edit_song("Move track", |s| s.move_track(from, to)) {
+            // the caret stays on the track it was on
+            let c = &mut self.editor.caret.track;
+            if *c == from {
+                *c = to;
+            } else if from < *c && to >= *c {
+                *c -= 1;
+            } else if from > *c && to <= *c {
+                *c += 1;
+            }
+            self.after_track_list_change();
+        }
+    }
+
+    fn after_track_list_change(&mut self) {
         self.editor.caret.clamp(&self.doc.song);
         self.playback.update_tracks(&self.doc.song);
     }
 
     fn open_track_dialog(&mut self, t: usize) {
-        let track = self.doc.song.tracks[t].clone();
+        let track = &self.doc.song.tracks[t];
         let channel = self.doc.song.channel(track.channel_id).cloned().unwrap_or_else(|| Channel::new(track.channel_id, 25));
-        self.dialog = Some(Dialog::Track { index: t, draft: track, channel });
+        self.dialog = Some(Dialog::Track { index: t, props: dialogs::TrackProps::of(track), channel });
+        self.track_edit_before = Some(((*self.doc.song).clone(), self.doc.dirty));
+    }
+
+    /// Apply track properties right away: the score and the next rebuild see
+    /// them at once, and an instrument change is sent to the synth directly so
+    /// it is heard without waiting for the rebuild.
+    fn apply_track_props(&mut self, index: usize, props: &dialogs::TrackProps, channel: &Channel) {
+        let old = self.doc.song.channel(channel.id).cloned();
+        self.doc.tweak(|s| {
+            if let Some(t) = s.tracks.get_mut(index) {
+                props.apply_to(t);
+            }
+            match s.channel_mut(channel.id) {
+                Some(c) => *c = channel.clone(),
+                None => s.channels.push(channel.clone()),
+            }
+        });
+        if old.as_ref().is_none_or(|o| o.program != channel.program || o.bank != channel.bank) {
+            self.live_program(channel);
+        }
+        self.editor.caret.clamp(&self.doc.song);
+    }
+
+    fn live_program(&mut self, channel: &Channel) {
+        use tg_midi::MidiMessage;
+        let route = self.playback.player.sequence().router.route(channel.id);
+        let mut chans = vec![route.main];
+        if route.effect != route.main {
+            chans.push(route.effect);
+        }
+        for ch in chans {
+            if ch != tg_midi::message::PERCUSSION_CHANNEL {
+                let bank = channel.bank.min(127);
+                self.playback.player.send_now(MidiMessage::ControlChange {
+                    channel: ch,
+                    controller: tg_midi::message::cc::BANK_SELECT,
+                    value: bank,
+                });
+            }
+            self.playback.player.send_now(MidiMessage::ProgramChange { channel: ch, program: channel.program & 127 });
+        }
+    }
+
+    /// The track dialog closed without OK: undo its live changes.
+    fn cancel_track_dialog(&mut self) {
+        if let Some((before, was_dirty)) = self.track_edit_before.take() {
+            let channels = before.channels.clone();
+            self.doc.revert_to(before);
+            self.doc.dirty = was_dirty;
+            for c in &channels {
+                self.live_program(c);
+            }
+            self.editor.caret.clamp(&self.doc.song);
+        }
     }
 
     fn apply_dialog(&mut self, r: DialogResult) {
@@ -620,26 +711,11 @@ impl App {
                     true
                 });
             }
-            DialogResult::Track { index, draft, channel } => {
-                self.doc.edit_song("Track properties", |s| {
-                    // keep notes inside the new string count
-                    let strings = draft.strings.len() as u8;
-                    let mut draft = draft;
-                    for m in &mut draft.measures {
-                        for b in &mut m.beats {
-                            for v in &mut b.voices {
-                                v.notes.retain(|n| n.string <= strings);
-                            }
-                        }
-                    }
-                    s.tracks[index] = draft;
-                    match s.channel_mut(channel.id) {
-                        Some(c) => *c = channel,
-                        None => s.channels.push(channel),
-                    }
-                    true
-                });
-                self.editor.caret.clamp(&self.doc.song);
+            DialogResult::Track { index, props, channel, commit } => {
+                self.apply_track_props(index, &props, &channel);
+                if commit && let Some((before, _)) = self.track_edit_before.take() {
+                    self.doc.record_since("Track properties", before);
+                }
             }
             DialogResult::Tempo { measure, bpm, to_end } => {
                 self.doc.edit_song("Tempo", |s| {
@@ -706,6 +782,7 @@ impl eframe::App for App {
         // housekeeping that must run even when nothing is drawn
         let song = self.doc.song.clone();
         self.sync_trainer();
+        self.loop_follows_selection(ctx);
         self.playback.sync(&song, self.doc.revision);
         if self.playback.poll(&song) && self.playback.loop_region.is_none() {
             // reached the end
@@ -812,7 +889,7 @@ impl eframe::App for App {
                     dark: self.settings.dark,
                 };
                 match self.score.ui(ui, &frame) {
-                    Some(ScoreAction::SetCaret { track, measure, beat, string, extend }) => {
+                    Some(ScoreAction::SetCaret { track, measure, beat, string, extend, jump }) => {
                         if extend {
                             self.editor.extend_to(&song, track, measure, beat);
                         } else {
@@ -821,6 +898,10 @@ impl eframe::App for App {
                         if let Some(s) = string {
                             self.editor.caret.string = s;
                             self.editor.caret.clamp(&song);
+                        }
+                        if jump && self.playback.is_playing() {
+                            let tick = self.editor.caret.tick(&song);
+                            self.playback.jump_to(&song, self.editor.caret.measure, tick);
                         }
                     }
                     Some(ScoreAction::Command(cmd)) => self.score_command(ui.ctx(), cmd),
@@ -837,20 +918,27 @@ impl eframe::App for App {
         // dialogs
         if let Some(mut d) = self.dialog.take() {
             let mut close = false;
+            let is_track = matches!(d, Dialog::Track { .. });
             if let Some(r) = dialogs::show(&ctx, &mut d, &mut close) {
                 self.apply_dialog(r);
             }
             if !close {
                 self.dialog = Some(d);
+            } else if is_track {
+                // OK already took the snapshot; anything left means Cancel/close
+                self.cancel_track_dialog();
             }
         }
         if let Some(then) = self.confirm.take() {
             self.confirm_discard(&ctx, then, tk);
         }
         self.services.show(&ctx, score_rect);
-        let current = self.settings.soundfont.clone();
+        // with a MIDI port selected no SoundFont is in use
+        let current = if self.settings.midi_port.is_none() { self.settings.soundfont.clone() } else { None };
+        let system_synth = self.settings.midi_port.as_deref().is_some_and(tg_player::is_system_synth);
         let sf = soundfont_window::Context {
             current: current.as_deref(),
+            system_synth,
             song: &song,
             from_measure: self.editor.caret.measure,
             volume: self.settings.master_volume,
@@ -866,6 +954,7 @@ impl eframe::App for App {
         self.settings.multi_track = self.score.multi_track;
         self.settings.follow = self.score.follow;
         self.settings.metronome = self.playback.metronome;
+        self.settings.metronome_volume = self.playback.metronome_volume;
         self.settings.count_in = self.playback.count_in;
         let ms = t0.elapsed().as_secs_f32() * 1000.0;
         self.ui_ms = if self.ui_ms == 0.0 { ms } else { self.ui_ms * 0.9 + ms * 0.1 };
