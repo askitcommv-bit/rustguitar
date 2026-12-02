@@ -363,6 +363,242 @@ impl Song {
     }
 }
 
+// ------------------------------------------------------------ range editing
+
+/// A span of one track, as covered by a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// The entries of one voice whose start lies in `from..=to` (absolute
+    /// ticks); may span several measures.
+    Beats { voice: usize, from: Tick, to: Tick },
+    /// Whole measures `first..=last`, all voices.
+    Measures { first: usize, last: usize },
+}
+
+/// Copied content, independent of the track and position it came from.
+///
+/// A beat clip pastes by insertion (following beats move later, measures
+/// are appended as needed). A measure clip pastes by replacing whole
+/// measures of the target track, appending measures past the end of the
+/// song; measure headers (time signature, tempo, repeats) are shared by all
+/// tracks and are not overwritten.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clip {
+    Beats(BeatClip),
+    Measures(MeasureClip),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeatClip {
+    entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasureClip {
+    measures: Vec<ClipMeasure>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ClipMeasure {
+    time_signature: crate::time::TimeSignature,
+    voices: [Vec<Entry>; 2],
+}
+
+impl Clip {
+    /// Number of beats (beat clip) or measures (measure clip).
+    pub fn len(&self) -> usize {
+        match self {
+            Clip::Beats(c) => c.entries.len(),
+            Clip::Measures(c) => c.measures.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Pasted content never starts tied to whatever precedes the paste point.
+    fn untie_start(entries: &mut [Entry]) {
+        if let Some(first) = entries.first_mut() {
+            for n in &mut first.voice.notes {
+                n.tied = false;
+            }
+        }
+    }
+}
+
+/// Drop notes on strings the target track does not have (a voice left
+/// without notes becomes a rest).
+fn fit_strings(entries: &mut [Entry], strings: u8) {
+    for e in entries {
+        e.voice.notes.retain(|n| n.string >= 1 && n.string <= strings);
+    }
+}
+
+/// Entries of a decomposed voice paired with their absolute start.
+fn with_starts(list: &[Entry], start: Tick) -> impl Iterator<Item = (Tick, &Entry)> {
+    list.iter().scan(start, |pos, e| {
+        let at = *pos;
+        *pos += e.voice.duration.ticks();
+        Some((at, e))
+    })
+}
+
+impl Song {
+    /// Measures overlapping the tick span `from..=to`.
+    fn measures_spanning(&self, from: Tick, to: Tick) -> std::ops::RangeInclusive<usize> {
+        let first = self.header_index_at(from).unwrap_or(0);
+        let last = self.header_index_at(to).unwrap_or(0);
+        first..=last.max(first)
+    }
+
+    /// Copy a range of one track. `None` if it covers nothing.
+    pub fn copy_range(&self, track: usize, span: Span) -> Option<Clip> {
+        let t = self.tracks.get(track)?;
+        match span {
+            Span::Beats { voice, from, to } => {
+                let voice = voice.min(1);
+                let mut entries = Vec::new();
+                for mi in self.measures_spanning(from, to) {
+                    let voices = decompose(t.measures.get(mi)?);
+                    let start = self.headers[mi].start;
+                    entries.extend(with_starts(&voices[voice], start).filter(|(at, _)| (from..=to).contains(at)).map(|(_, e)| e.clone()));
+                }
+                (!entries.is_empty()).then_some(Clip::Beats(BeatClip { entries }))
+            }
+            Span::Measures { first, last } => {
+                let last = last.min(self.headers.len().checked_sub(1)?);
+                let measures: Vec<ClipMeasure> = (first..=last)
+                    .map(|mi| ClipMeasure { time_signature: self.headers[mi].time_signature, voices: decompose(&t.measures[mi]) })
+                    .collect();
+                (!measures.is_empty()).then_some(Clip::Measures(MeasureClip { measures }))
+            }
+        }
+    }
+
+    /// Delete a range of one track. Deleted beats close up (later beats in
+    /// the same measure move earlier, the measure end fills with rests);
+    /// deleted measures become rests. Returns whether anything changed.
+    pub fn delete_range(&mut self, track: usize, span: Span) -> bool {
+        if track >= self.tracks.len() {
+            return false;
+        }
+        match span {
+            Span::Beats { voice, from, to } => {
+                let voice = voice.min(1);
+                let mut changed = false;
+                for mi in self.measures_spanning(from, to) {
+                    let Some(m) = self.tracks[track].measures.get(mi) else { break };
+                    let mut voices = decompose(m);
+                    let start = self.headers[mi].start;
+                    let keep: Vec<bool> = with_starts(&voices[voice], start).map(|(at, _)| !(from..=to).contains(&at)).collect();
+                    if keep.iter().all(|&k| k) {
+                        continue;
+                    }
+                    let mut k = keep.into_iter();
+                    voices[voice].retain(|_| k.next().unwrap_or(true));
+                    // removing only shortens the measure, so nothing overflows
+                    self.reflow(track, mi, Some(voices));
+                    changed = true;
+                }
+                changed
+            }
+            Span::Measures { first, last } => {
+                let n = self.headers.len();
+                if first >= n {
+                    return false;
+                }
+                for mi in first..=last.min(n - 1) {
+                    let (start, length) = (self.headers[mi].start, self.headers[mi].length());
+                    crate::song::fill_with_rests(&mut self.tracks[track].measures[mi], start, length);
+                }
+                true
+            }
+        }
+    }
+
+    /// Paste a clip into track `at.track` at the beat `at` (in `voice`, for a
+    /// beat clip). Returns the tick where the pasted content starts, or
+    /// `None` if nothing was pasted.
+    pub fn paste_clip(&mut self, at: BeatRef, voice: usize, clip: &Clip) -> Option<Tick> {
+        let strings = self.tracks.get(at.track)?.strings.len() as u8;
+        match clip {
+            Clip::Beats(c) => {
+                let mut entries = c.entries.clone();
+                fit_strings(&mut entries, strings);
+                Clip::untie_start(&mut entries);
+                if voice > 0 {
+                    // beat attributes (chords, text, strokes) belong to voice 1
+                    entries.iter_mut().for_each(|e| e.attrs = None);
+                }
+                self.insert_entries(at, voice.min(1), entries)
+            }
+            Clip::Measures(c) => {
+                if at.measure >= self.headers.len() {
+                    return None;
+                }
+                for (k, cm) in c.measures.iter().enumerate() {
+                    let mi = at.measure + k;
+                    if mi >= self.headers.len() {
+                        self.append_measure_with(cm.time_signature);
+                    }
+                    let mut voices = cm.voices.clone();
+                    for list in &mut voices {
+                        fit_strings(list, strings);
+                        if k == 0 {
+                            Clip::untie_start(list);
+                        }
+                    }
+                    let (start, length) = (self.headers[mi].start, self.headers[mi].length());
+                    // A clip measure longer than its target is cut at the barline.
+                    compose(&mut self.tracks[at.track].measures[mi], start, length, voices);
+                }
+                Some(self.headers[at.measure].start)
+            }
+        }
+    }
+
+    /// Insert entries into `voice` before the beat `at` and carry overflow forward.
+    fn insert_entries(&mut self, at: BeatRef, voice: usize, entries: Vec<Entry>) -> Option<Tick> {
+        if entries.is_empty() {
+            return None;
+        }
+        let m = self.tracks.get(at.track)?.measures.get(at.measure)?;
+        let target = m.beats.get(at.beat)?.start;
+        let start = self.headers[at.measure].start;
+        let mut voices = decompose(m);
+        // first entry of the voice starting at or after the target beat
+        let (idx, end) = with_starts(&voices[voice], start)
+            .enumerate()
+            .find(|(_, (s, _))| *s >= target)
+            .map(|(i, (s, _))| (i, s))
+            .unwrap_or_else(|| (voices[voice].len(), start + voices[voice].iter().map(|e| e.voice.duration.ticks()).sum::<Tick>()));
+        let mut new: Vec<Entry> = Vec::new();
+        if end < target {
+            // the voice was unused up to here: pad with rests to the target beat
+            new.extend(Duration::split(target - end).into_iter().map(|d| Entry { voice: Voice::rest(d), attrs: None }));
+        }
+        new.extend(entries);
+        voices[voice].splice(idx..idx, new);
+        self.reflow(at.track, at.measure, Some(voices));
+        Some(end.max(target))
+    }
+
+    /// Append a rest-filled measure with the given time signature.
+    fn append_measure_with(&mut self, ts: crate::time::TimeSignature) {
+        self.push_measure();
+        let last = self.headers.len() - 1;
+        if self.headers[last].time_signature != ts {
+            self.headers[last].time_signature = ts;
+            self.update_starts();
+            let (start, length) = (self.headers[last].start, self.headers[last].length());
+            for t in &mut self.tracks {
+                crate::song::fill_with_rests(&mut t.measures[last], start, length);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,8 +618,11 @@ mod tests {
 
     fn assert_consistent(song: &Song) {
         for t in &song.tracks {
+            assert_eq!(t.measures.len(), song.headers.len(), "one measure per header");
             for (mi, m) in t.measures.iter().enumerate() {
                 let h = &song.headers[mi];
+                assert!(!m.beats.is_empty(), "measure {mi} has no beats");
+                assert!(m.beats.iter().all(|b| b.voices.iter().any(|v| !v.empty)), "measure {mi} has a beat with no voice");
                 for v in 0..2 {
                     let mut pos = h.start;
                     let mut used = false;
@@ -491,5 +730,187 @@ mod tests {
         assert_consistent(&song);
         assert_eq!(song.measure_count(), 2);
         assert_eq!(song.tracks[0].measures[1].beats[0].voices[0].notes[0].fret, 3);
+    }
+
+    // ---- range editing ----
+
+    /// `measures` measures of quarter notes on string 1, frets 0, 1, 2, ...
+    fn numbered(measures: usize) -> Song {
+        let mut song = Song::new_default();
+        for _ in 1..measures {
+            song.push_measure();
+        }
+        let mut fret = 0;
+        for mi in 0..measures {
+            let start = song.headers[mi].start;
+            let m = &mut song.tracks[0].measures[mi];
+            m.beats.clear();
+            for i in 0..4 {
+                let mut b = Beat::rest(start + i * QUARTER, Duration::new(NoteValue::Quarter));
+                b.voices[0].notes.push(Note::new(1, fret));
+                fret += 1;
+                m.beats.push(b);
+            }
+        }
+        song
+    }
+
+    /// Add a rest-filled track with the given tuning.
+    fn add_track(song: &mut Song, tuning: &[u8]) -> usize {
+        song.tracks.push(crate::song::Track::new("Other", 1, tuning));
+        song.update_starts();
+        let t = song.tracks.len() - 1;
+        for mi in 0..song.headers.len() {
+            let h = song.headers[mi].clone();
+            crate::song::fill_with_rests(&mut song.tracks[t].measures[mi], h.start, h.length());
+        }
+        t
+    }
+
+    /// Frets of voice 0 in a measure (`None` for rests).
+    fn frets(song: &Song, track: usize, measure: usize) -> Vec<Option<u8>> {
+        song.tracks[track].measures[measure]
+            .beats
+            .iter()
+            .filter(|b| !b.voices[0].empty)
+            .map(|b| b.voices[0].notes.first().map(|n| n.fret))
+            .collect()
+    }
+
+    fn beats(from: Tick, to: Tick) -> Span {
+        Span::Beats { voice: 0, from, to }
+    }
+
+    fn at(track: usize, measure: usize) -> BeatRef {
+        BeatRef { track, measure, beat: 0 }
+    }
+
+    #[test]
+    fn copy_and_paste_beats_inserts_and_pushes_overflow_on() {
+        let mut song = numbered(1);
+        let clip = song.copy_range(0, beats(QUARTER, 2 * QUARTER)).unwrap();
+        assert_eq!(clip.len(), 2);
+        assert_eq!(song.paste_clip(r(0), 0, &clip), Some(0));
+        assert_consistent(&song);
+        assert_eq!(frets(&song, 0, 0), vec![Some(1), Some(2), Some(0), Some(1)]);
+        assert_eq!(song.measure_count(), 2, "overflow appended a measure");
+        assert_eq!(frets(&song, 0, 1), vec![Some(2), Some(3), None]);
+    }
+
+    #[test]
+    fn copy_beats_across_a_barline() {
+        let song = numbered(2);
+        let clip = song.copy_range(0, beats(3 * QUARTER, WHOLE + QUARTER)).unwrap();
+        let Clip::Beats(c) = &clip else { panic!("beat clip") };
+        let got: Vec<u8> = c.entries.iter().map(|e| e.voice.notes[0].fret).collect();
+        assert_eq!(got, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn delete_beats_across_measures_closes_each_measure() {
+        let mut song = numbered(2);
+        assert!(song.delete_range(0, beats(2 * QUARTER, WHOLE + QUARTER)));
+        assert_consistent(&song);
+        assert_eq!(frets(&song, 0, 0), vec![Some(0), Some(1), None]);
+        assert_eq!(frets(&song, 0, 1), vec![Some(6), Some(7), None]);
+        assert!(!song.delete_range(0, beats(5 * WHOLE, 6 * WHOLE)), "nothing there");
+        assert_consistent(&song);
+    }
+
+    #[test]
+    fn paste_beats_into_unused_second_voice_starts_at_the_caret() {
+        let mut song = numbered(1);
+        let clip = song.copy_range(0, beats(0, QUARTER)).unwrap();
+        assert_eq!(song.paste_clip(r(2), 1, &clip), Some(2 * QUARTER));
+        assert_consistent(&song);
+        let v1: Vec<(Tick, Option<u8>)> = song.tracks[0].measures[0]
+            .beats
+            .iter()
+            .filter(|b| !b.voices[1].empty)
+            .map(|b| (b.start, b.voices[1].notes.first().map(|n| n.fret)))
+            .collect();
+        assert_eq!(v1, vec![(0, None), (2 * QUARTER, Some(0)), (3 * QUARTER, Some(1))]);
+        assert_eq!(frets(&song, 0, 0), vec![Some(0), Some(1), Some(2), Some(3)], "voice 1 untouched");
+    }
+
+    #[test]
+    fn pasted_content_does_not_start_tied() {
+        let mut song = numbered(1);
+        song.note_mut(r(1), 0, 1).unwrap().tied = true;
+        let clip = song.copy_range(0, beats(QUARTER, QUARTER)).unwrap();
+        song.paste_clip(r(0), 0, &clip);
+        assert!(!song.note(r(0), 0, 1).unwrap().tied);
+        assert!(song.note(r(2), 0, 1).unwrap().tied, "the original keeps its tie");
+    }
+
+    #[test]
+    fn paste_measures_into_another_track_appends_past_the_end() {
+        let mut song = numbered(3);
+        let other = add_track(&mut song, &crate::tuning::GUITAR_STANDARD);
+        let clip = song.copy_range(0, Span::Measures { first: 0, last: 1 }).unwrap();
+        assert_eq!(song.paste_clip(at(other, 2), 0, &clip), Some(2 * WHOLE));
+        assert_consistent(&song);
+        assert_eq!(song.measure_count(), 4);
+        assert_eq!(frets(&song, other, 2), frets(&song, 0, 0));
+        assert_eq!(frets(&song, other, 3), frets(&song, 0, 1));
+        assert_eq!(frets(&song, 0, 3), vec![None], "other tracks get a rest measure");
+        assert_eq!(frets(&song, other, 0), vec![None], "measures before the paste point untouched");
+    }
+
+    #[test]
+    fn paste_measures_fits_target_time_signature() {
+        let mut song = numbered(2);
+        song.set_time_signature(1, TimeSignature::new(3, NoteValue::Quarter), false);
+        assert_consistent(&song);
+        let four = song.copy_range(0, Span::Measures { first: 0, last: 0 }).unwrap();
+        song.paste_clip(at(0, 1), 0, &four);
+        assert_consistent(&song);
+        assert_eq!(frets(&song, 0, 1), vec![Some(0), Some(1), Some(2)], "4/4 content cut at the 3/4 barline");
+
+        // [4/4, 3/4] pasted into a one-measure 4/4 song
+        let both = song.copy_range(0, Span::Measures { first: 0, last: 1 }).unwrap();
+        let mut target = Song::new_default();
+        target.paste_clip(at(0, 0), 0, &both);
+        assert_consistent(&target);
+        assert_eq!(target.measure_count(), 2);
+        assert_eq!(target.headers[0].time_signature.numerator, 4, "existing header kept");
+        assert_eq!(target.headers[1].time_signature.numerator, 3, "appended measure takes the clip's time signature");
+        assert_eq!(frets(&target, 0, 1), vec![Some(0), Some(1), Some(2)]);
+
+        // 3/4 content in a 4/4 measure is filled with rests
+        let three = song.copy_range(0, Span::Measures { first: 1, last: 1 }).unwrap();
+        target.paste_clip(at(0, 0), 0, &three);
+        assert_consistent(&target);
+        assert_eq!(frets(&target, 0, 0), vec![Some(0), Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn paste_drops_notes_on_missing_strings() {
+        let mut song = numbered(1);
+        song.tracks[0].measures[0].beats[0].voices[0].notes[0].string = 6;
+        let clip = song.copy_range(0, Span::Measures { first: 0, last: 0 }).unwrap();
+        let bass = add_track(&mut song, &crate::tuning::BASS_4_STANDARD);
+        song.paste_clip(at(bass, 0), 0, &clip);
+        assert_consistent(&song);
+        assert_eq!(frets(&song, bass, 0), vec![None, Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn delete_measures_clears_to_rests() {
+        let mut song = numbered(3);
+        assert!(song.delete_range(0, Span::Measures { first: 1, last: 5 }));
+        assert_consistent(&song);
+        assert_eq!(song.measure_count(), 3, "measures stay, content goes");
+        assert_eq!(frets(&song, 0, 1), vec![None]);
+        assert_eq!(frets(&song, 0, 2), vec![None]);
+        assert_eq!(frets(&song, 0, 0), vec![Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn empty_ranges_copy_nothing() {
+        let song = Song::new_default();
+        assert!(song.copy_range(0, Span::Beats { voice: 1, from: 0, to: WHOLE }).is_none(), "voice 2 unused");
+        assert!(song.copy_range(3, beats(0, 0)).is_none(), "no such track");
+        assert!(song.copy_range(0, Span::Measures { first: 4, last: 6 }).is_none());
     }
 }

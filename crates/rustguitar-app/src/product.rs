@@ -1,0 +1,67 @@
+//! Who RustGuitar is online: the GitHub repository its releases come from, its askit.fun support
+//! page, how release files are named, and the credits. Change the repository or the support
+//! addresses here; the services themselves live in the `rg-services` crate.
+
+use crate::build_info;
+use rg_services::support::SupportConfig;
+use rg_services::updater::UpdaterConfig;
+use rg_services::version::Version;
+use std::path::PathBuf;
+
+/// GitHub `owner/repo` that publishes RustGuitar releases.
+pub const GITHUB_REPO: &str = "askitcommv-bit/rustguitar";
+/// Overrides [`GITHUB_REPO`] (e.g. to test the updater against a fork).
+pub const REPO_ENV_VAR: &str = "RUSTGUITAR_UPDATE_REPO";
+/// Release executables are `RustGuitar-v<version>.exe`, as `scripts/package.ps1` names them.
+pub const EXE_PREFIX: &str = "RustGuitar-v";
+
+/// The askit.fun support page (opened in the browser; the app never takes payment).
+pub const SUPPORT_URL: &str = "https://askit.fun/rustguitar/support/";
+/// The public supporters' shout-outs API (GET, JSON).
+pub const SHOUTOUTS_API_URL: &str = "https://askit.fun/api/rustguitar-shoutouts.php";
+/// Optional key for the shout-outs API, set at build time only if askit.fun ever requires one.
+const SHOUTOUTS_API_KEY: Option<&str> = option_env!("RUSTGUITAR_SHOUTOUTS_API_KEY");
+
+/// Upstream projects credited in the support window: (name, url, what it gives RustGuitar).
+pub const CREDITS: &[(&str, &str, &str)] = &[
+    ("TuxGuitar", "https://github.com/helge17/tuxguitar", "the editor RustGuitar rewrites in Rust, and its file formats"),
+    ("egui / eframe", "https://github.com/emilk/egui", "the user interface"),
+    ("RustySynth", "https://github.com/sinshu/rustysynth", "the SoundFont synthesizer"),
+    ("cpal & midir", "https://github.com/RustAudio", "audio output and MIDI ports"),
+];
+pub const CREDITS_FOOTER: &str = "RustGuitar is free software under the LGPL-2.1-or-later, like TuxGuitar. Made by askit.fun.";
+pub const LICENSE_SHORT: &str = "LGPL";
+
+/// Per-user data folder, the same one eframe keeps the settings in.
+pub fn data_dir() -> PathBuf {
+    eframe::storage_dir(build_info::NAME).unwrap_or_else(|| std::env::temp_dir().join(build_info::NAME))
+}
+
+/// How RustGuitar introduces itself to web servers.
+pub fn user_agent() -> String {
+    format!("{}/{} (+https://github.com/{GITHUB_REPO})", build_info::NAME, build_info::VERSION)
+}
+
+pub fn updater_config() -> UpdaterConfig {
+    UpdaterConfig {
+        product_name: build_info::NAME.into(),
+        current_version: Version::parse(build_info::VERSION).unwrap_or_default(),
+        default_repo: GITHUB_REPO.into(),
+        repo_env_var: REPO_ENV_VAR.into(),
+        exe_prefix: EXE_PREFIX.into(),
+        user_agent: user_agent(),
+        cache_path: Some(data_dir().join("update_check.json")),
+    }
+}
+
+pub fn support_config() -> SupportConfig {
+    let dir = data_dir();
+    SupportConfig {
+        page_url: SUPPORT_URL.into(),
+        api_url: SHOUTOUTS_API_URL.into(),
+        api_key: SHOUTOUTS_API_KEY.map(str::to_string),
+        user_agent: user_agent(),
+        state_path: dir.join("support_state.json"),
+        cache_path: dir.join("supporters.json"),
+    }
+}

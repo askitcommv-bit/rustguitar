@@ -198,16 +198,40 @@ impl FretInput {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionKind {
+    Beats,
+    Measures,
+}
+
+/// A range selection from an anchor beat to the caret, in one track (like a
+/// text selection: the caret is the moving end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub track: usize,
+    pub measure: usize,
+    pub beat: usize,
+    pub kind: SelectionKind,
+}
+
 pub struct Editor {
     pub caret: Caret,
     pub fret_input: FretInput,
     /// Duration used when the caret beat is set from the palette.
     pub duration: Duration,
+    pub selection: Option<Selection>,
+    pub clipboard: Option<Clip>,
 }
 
 impl Default for Editor {
     fn default() -> Self {
-        Editor { caret: Caret::default(), fret_input: FretInput::default(), duration: Duration::new(NoteValue::Quarter) }
+        Editor {
+            caret: Caret::default(),
+            fret_input: FretInput::default(),
+            duration: Duration::new(NoteValue::Quarter),
+            selection: None,
+            clipboard: None,
+        }
     }
 }
 
@@ -230,9 +254,34 @@ impl Editor {
         }
     }
 
-    // ---- navigation ----
+    // ---- navigation (plain moves drop the selection) ----
 
     pub fn move_beat(&mut self, song: &Song, delta: i32) {
+        self.selection = None;
+        self.step_beat(song, delta);
+    }
+
+    pub fn move_measure(&mut self, song: &Song, delta: i32) {
+        self.selection = None;
+        self.step_measure(song, delta);
+    }
+
+    /// Put the caret on a beat (clicks, Home/End, the measure grid).
+    pub fn goto(&mut self, song: &Song, track: usize, measure: usize, beat: usize) {
+        self.selection = None;
+        self.place(song, track, measure, beat);
+    }
+
+    fn place(&mut self, song: &Song, track: usize, measure: usize, beat: usize) {
+        self.caret.track = track;
+        self.caret.measure = measure;
+        self.caret.beat = beat;
+        self.caret.clamp(song);
+        self.fret_input.reset();
+        self.sync_duration(song);
+    }
+
+    fn step_beat(&mut self, song: &Song, delta: i32) {
         let c = &mut self.caret;
         let t = &song.tracks[c.track];
         if delta > 0 {
@@ -259,7 +308,7 @@ impl Editor {
         c.measure + 1 == song.headers.len() && c.beat + 1 >= song.tracks[c.track].measures[c.measure].beats.len()
     }
 
-    pub fn move_measure(&mut self, song: &Song, delta: i32) {
+    fn step_measure(&mut self, song: &Song, delta: i32) {
         let c = &mut self.caret;
         let n = song.headers.len() as i32;
         c.measure = (c.measure as i32 + delta).clamp(0, n - 1) as usize;
@@ -272,6 +321,151 @@ impl Editor {
         let strings = song.tracks[self.caret.track].strings.len() as i32;
         self.caret.string = (self.caret.string as i32 + delta).clamp(1, strings.max(1)) as u8;
         self.fret_input.reset();
+    }
+
+    // ---- selection ----
+
+    /// Start a selection at the caret (or keep the current one) as `kind`.
+    fn anchor(&mut self, kind: SelectionKind) {
+        let c = self.caret;
+        match &mut self.selection {
+            Some(s) if s.track == c.track => s.kind = kind,
+            _ => self.selection = Some(Selection { track: c.track, measure: c.measure, beat: c.beat, kind }),
+        }
+    }
+
+    /// Shift+Left/Right.
+    pub fn extend_beat(&mut self, song: &Song, delta: i32) {
+        self.anchor(SelectionKind::Beats);
+        self.step_beat(song, delta);
+    }
+
+    /// Ctrl+Shift+Left/Right.
+    pub fn extend_measure(&mut self, song: &Song, delta: i32) {
+        self.anchor(SelectionKind::Measures);
+        self.step_measure(song, delta);
+    }
+
+    /// Shift+click. A click in another track starts over there.
+    pub fn extend_to(&mut self, song: &Song, track: usize, measure: usize, beat: usize) {
+        if track != self.caret.track {
+            self.goto(song, track, measure, beat);
+            return;
+        }
+        let kind = self.selection.map(|s| s.kind).unwrap_or(SelectionKind::Beats);
+        self.anchor(kind);
+        self.place(song, track, measure, beat);
+    }
+
+    /// Every measure of the current track.
+    pub fn select_all(&mut self, song: &Song) {
+        let c = self.caret;
+        self.selection = Some(Selection { track: c.track, measure: 0, beat: 0, kind: SelectionKind::Measures });
+        self.place(song, c.track, song.headers.len().saturating_sub(1), 0);
+    }
+
+    /// What the selection covers in the caret's track (the caret's voice for
+    /// a beat range), or `None` without a valid selection.
+    pub fn span(&self, song: &Song) -> Option<Span> {
+        let s = self.selection.filter(|s| s.track == self.caret.track)?;
+        let c = self.caret;
+        Some(match s.kind {
+            SelectionKind::Measures => Span::Measures { first: s.measure.min(c.measure), last: s.measure.max(c.measure) },
+            SelectionKind::Beats => {
+                let a = song.beat(BeatRef { track: s.track, measure: s.measure, beat: s.beat })?.start;
+                let b = song.beat(c.beat_ref())?.start;
+                Span::Beats { voice: c.voice, from: a.min(b), to: a.max(b) }
+            }
+        })
+    }
+
+    /// Move the caret to the beat sounding at `tick` in the current track.
+    fn caret_to_tick(&mut self, song: &Song, tick: Tick) {
+        let Some(measure) = song.header_index_at(tick) else { return };
+        let beat = song.tracks[self.caret.track].measures[measure].beat_index_covering(tick).unwrap_or(0);
+        self.place(song, self.caret.track, measure, beat);
+    }
+
+    // ---- clipboard (each edit is one undo step) ----
+
+    /// "3 beats" / "2 measures", for the status bar and the system clipboard.
+    pub fn clipboard_summary(&self) -> Option<String> {
+        let clip = self.clipboard.as_ref()?;
+        let (n, what) = match clip {
+            Clip::Beats(_) => (clip.len(), "beat"),
+            Clip::Measures(_) => (clip.len(), "measure"),
+        };
+        Some(format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+    }
+
+    pub fn copy(&mut self, song: &Song) -> bool {
+        let Some(span) = self.span(song) else { return false };
+        match song.copy_range(self.caret.track, span) {
+            Some(clip) => {
+                self.clipboard = Some(clip);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn cut(&mut self, doc: &mut Document) -> bool {
+        self.copy(&doc.song) && self.delete_selection(doc)
+    }
+
+    /// Delete the selected beats (they close up) or clear the selected measures.
+    pub fn delete_selection(&mut self, doc: &mut Document) -> bool {
+        let Some(span) = self.span(&doc.song) else { return false };
+        let track = self.caret.track;
+        let ok = doc.edit_track("Delete selection", track, |s| s.delete_range(track, span));
+        self.selection = None;
+        match span {
+            Span::Beats { from, .. } => self.caret_to_tick(&doc.song, from),
+            Span::Measures { first, .. } => self.place(&doc.song, track, first, 0),
+        }
+        ok
+    }
+
+    /// Paste at the caret, or at the start of the selection. A beat
+    /// selection is replaced by beats; measures overwrite from the first
+    /// selected measure (appending measures past the end of the song). The
+    /// caret goes to the first pasted beat, or to the measure after pasted
+    /// measures so repeated pastes continue in sequence (at the end of the
+    /// song it stays on the last measure; Right arrow there appends one).
+    pub fn paste(&mut self, doc: &mut Document) -> bool {
+        let Some(clip) = self.clipboard.clone() else { return false };
+        let span = self.span(&doc.song);
+        let c = self.caret;
+        let mut start = None;
+        let ok = doc.edit_track("Paste", c.track, |s| {
+            let at = match (span, &clip) {
+                (Some(Span::Measures { first, .. }), Clip::Measures(_)) => BeatRef { track: c.track, measure: first, beat: 0 },
+                (Some(sp @ Span::Beats { from, .. }), Clip::Beats(_)) => {
+                    s.delete_range(c.track, sp);
+                    let measure = s.header_index_at(from).unwrap_or(0);
+                    let beat = s.tracks[c.track].measures[measure].beat_index_covering(from).unwrap_or(0);
+                    BeatRef { track: c.track, measure, beat }
+                }
+                (Some(Span::Beats { from, .. }), Clip::Measures(_)) => {
+                    BeatRef { track: c.track, measure: s.header_index_at(from).unwrap_or(0), beat: 0 }
+                }
+                (Some(Span::Measures { first, .. }), Clip::Beats(_)) => BeatRef { track: c.track, measure: first, beat: 0 },
+                (None, _) => c.beat_ref(),
+            };
+            start = s.paste_clip(at, c.voice, &clip);
+            start.is_some()
+        });
+        self.selection = None;
+        if let Some(tick) = start {
+            match clip {
+                Clip::Beats(_) => self.caret_to_tick(&doc.song, tick),
+                Clip::Measures(_) => {
+                    let first = doc.song.header_index_at(tick).unwrap_or(0);
+                    self.place(&doc.song, c.track, first + clip.len(), 0);
+                }
+            }
+        }
+        ok
     }
 
     // ---- edits (each is one undo step) ----
@@ -305,7 +499,13 @@ impl Editor {
         ok.then_some(Entered { track: c.track, string, fret })
     }
 
+    /// Delete key: the selection if there is one, else the note at the caret,
+    /// else (on an empty string) the beat.
     pub fn delete_note(&mut self, doc: &mut Document) {
+        if self.span(&doc.song).is_some() {
+            self.delete_selection(doc);
+            return;
+        }
         let c = self.caret;
         let has_note = doc.song.note(c.beat_ref(), c.voice, c.string).is_some();
         if has_note {
@@ -394,5 +594,88 @@ impl Editor {
         });
         self.caret.measure = doc.song.headers.len() - 1;
         self.caret.beat = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One measure of quarter notes, frets 0..4 on string 1.
+    fn doc() -> Document {
+        let mut song = Song::new_default();
+        let m = &mut song.tracks[0].measures[0];
+        m.beats.clear();
+        for i in 0..4u8 {
+            let mut b = Beat::rest(i as Tick * QUARTER, Duration::new(NoteValue::Quarter));
+            b.voices[0].notes.push(Note::new(1, i));
+            m.beats.push(b);
+        }
+        Document::new(song, None)
+    }
+
+    fn frets(doc: &Document, measure: usize) -> Vec<Option<u8>> {
+        doc.song.tracks[0].measures[measure].beats.iter().map(|b| b.voices[0].notes.first().map(|n| n.fret)).collect()
+    }
+
+    #[test]
+    fn shift_select_copy_paste_and_undo() {
+        let mut doc = doc();
+        let mut ed = Editor::default();
+        ed.goto(&doc.song, 0, 0, 1);
+        ed.extend_beat(&doc.song, 1);
+        assert_eq!(ed.span(&doc.song), Some(Span::Beats { voice: 0, from: QUARTER, to: 2 * QUARTER }));
+        assert!(ed.copy(&doc.song));
+        assert_eq!(ed.clipboard_summary().as_deref(), Some("2 beats"));
+        ed.move_beat(&doc.song, 1);
+        assert!(ed.selection.is_none(), "a plain move drops the selection");
+        assert!(ed.paste(&mut doc));
+        assert_eq!(frets(&doc, 0), vec![Some(0), Some(1), Some(2), Some(1)]);
+        assert_eq!((ed.caret.measure, ed.caret.beat), (0, 3), "caret on the first pasted beat");
+        doc.undo();
+        assert_eq!(frets(&doc, 0), vec![Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(doc.song.measure_count(), 1);
+    }
+
+    #[test]
+    fn paste_replaces_a_beat_selection_in_one_undo_step() {
+        let mut doc = doc();
+        let mut ed = Editor::default();
+        ed.extend_beat(&doc.song, 1); // beats 0..=1
+        ed.copy(&doc.song);
+        ed.goto(&doc.song, 0, 0, 2);
+        ed.extend_beat(&doc.song, 1); // beats 2..=3
+        assert!(ed.paste(&mut doc));
+        assert_eq!(frets(&doc, 0), vec![Some(0), Some(1), Some(0), Some(1)]);
+        assert_eq!(doc.song.measure_count(), 1, "replaced, not inserted");
+        doc.undo();
+        assert_eq!(frets(&doc, 0), vec![Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn measure_selection_cut_and_repeated_paste_continue_in_sequence() {
+        let mut doc = doc();
+        doc.edit_song("measures", |s| {
+            s.push_measure();
+            s.push_measure();
+            true
+        });
+        let mut ed = Editor::default();
+        ed.select_all(&doc.song);
+        assert_eq!(ed.span(&doc.song), Some(Span::Measures { first: 0, last: 2 }));
+        ed.goto(&doc.song, 0, 0, 0);
+        ed.extend_measure(&doc.song, 0);
+        assert_eq!(ed.span(&doc.song), Some(Span::Measures { first: 0, last: 0 }));
+        assert!(ed.cut(&mut doc));
+        assert_eq!(frets(&doc, 0), vec![None]);
+        assert!(ed.paste(&mut doc));
+        assert_eq!(ed.caret.measure, 1);
+        assert!(ed.paste(&mut doc), "second paste goes after the first");
+        let full = vec![Some(0), Some(1), Some(2), Some(3)];
+        assert_eq!((frets(&doc, 0), frets(&doc, 1), frets(&doc, 2)), (full.clone(), full, vec![None]));
+        assert_eq!(doc.song.measure_count(), 3);
+        assert!(ed.span(&doc.song).is_none());
+        ed.delete_note(&mut doc); // no selection: only the caret's beat/note
+        assert_eq!(doc.song.measure_count(), 3);
     }
 }

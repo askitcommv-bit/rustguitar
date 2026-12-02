@@ -10,11 +10,13 @@ members = [
     "crates/tg-midi",
     "crates/tg-player",
     "crates/tg-layout",
+    "crates/rg-services",
     "crates/rustguitar-app",
+    "tools/make-icon",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/helge17/tuxguitar"
@@ -29,14 +31,33 @@ tg-format-gtp = { path = "crates/formats/tg-format-gtp" }
 tg-format-gpif = { path = "crates/formats/tg-format-gpif" }
 tg-format-tg = { path = "crates/formats/tg-format-tg" }
 tg-format-midi = { path = "crates/formats/tg-format-midi" }
+rg-services = { path = "crates/rg-services" }
 thiserror = "2"
 log = "0.4"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
+# Nothing catches panics (no catch_unwind), so unwinding tables are dead weight.
+panic = "abort"
+
+# The download is one exe and should stay small: dependencies are optimised
+# for size, except the ones on hot paths (workspace crates keep opt-level 3).
+[profile.release.package."*"]
+opt-level = "s"
+# real-time synthesis, per audio sample
+[profile.release.package.rustysynth]
+opt-level = 3
+# opening .gp/.gpx/.tg files (zip + XML)
+[profile.release.package.zlib-rs]
+opt-level = 3
+[profile.release.package.quick-xml]
+opt-level = 3
+# allocator (C code built through cc, which follows the opt-level)
+[profile.release.package.libmimalloc-sys]
+opt-level = 3
 
 # Keep the synthesizer and parsers fast even in debug builds,
 # so `cargo run` playback does not crackle.

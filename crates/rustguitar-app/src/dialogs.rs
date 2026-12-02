@@ -187,6 +187,9 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool) -> Option<Dial
                     });
                 }
                 Dialog::About => {
+                    ui.strong(crate::build_info::label());
+                    ui.hyperlink_to("by askit.fun", "https://askit.fun");
+                    ui.add_space(6.0);
                     ui.label("RustGuitar — a Rust rewrite of TuxGuitar.");
                     ui.label("Tablature editor and player for Guitar Pro 3-8, TuxGuitar and MIDI files.");
                     ui.hyperlink_to("TuxGuitar project", "https://github.com/helge17/tuxguitar");

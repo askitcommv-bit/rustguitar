@@ -36,6 +36,8 @@ fn main() {
     report("build sequence", time(runs, || tg_midi::build(&song, &Default::default())));
     let opts = tg_layout::LayoutOptions { width: 1400.0, ..Default::default() };
     report("layout track 0", time(runs, || tg_layout::layout_track(&song, 0, opts)));
+    let all: Vec<usize> = (0..song.tracks.len()).collect();
+    report("layout all tracks", time(runs, || tg_layout::layout_tracks(&song, &all, opts)));
     report("clone song", time(runs, || song.clone()));
     report("clone track 0", time(runs, || song.tracks[0].clone()));
     report("write .tg", time(runs, || tg_io::write_bytes(&song, tg_io::SaveFormat::TuxGuitar).unwrap()));

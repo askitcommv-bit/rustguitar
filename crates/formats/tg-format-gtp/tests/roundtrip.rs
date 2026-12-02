@@ -337,10 +337,23 @@ fn default_song_round_trips() {
 
 #[test]
 fn every_truncation_is_an_error() {
+    // The writer ends with the line-break byte of the last measure, which
+    // Guitar Pro itself omits (see `guitar_pro_layout_without_final_line_break`),
+    // so the prefix one byte short is a valid file; every shorter one is not.
     let bytes = write_gp5(&rich_song()).unwrap();
-    for len in 0..bytes.len() {
+    for len in 0..bytes.len() - 1 {
         assert!(read(&bytes[..len]).is_err(), "prefix of {len} bytes parsed");
     }
+}
+
+#[test]
+fn guitar_pro_layout_without_final_line_break() {
+    let mut song = rich_song();
+    song.headers[0].line_break = true;
+    let bytes = write_gp5(&song).unwrap();
+    let without = read(&bytes[..bytes.len() - 1]).expect("file without the final line-break byte");
+    assert_song_eq(&without, &read(&bytes).unwrap());
+    assert!(without.headers[0].line_break);
 }
 
 #[test]

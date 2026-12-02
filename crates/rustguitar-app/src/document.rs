@@ -8,9 +8,22 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tg_model::{MeasureHeader, Song, Track, fill_with_rests};
 
 const MAX_UNDO: usize = 200;
+
+/// A fresh song revision, unique across every document of this process.
+///
+/// Caches (the score layout, the playback sequence) are keyed on the
+/// revision alone, so two different songs must never share one. A
+/// per-document counter restarting at 1 made a newly opened file look
+/// identical to the default song it replaced: the player kept the old
+/// one-measure sequence and Play stayed silent in measure 1.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 enum Snapshot {
     Partial { track: usize, data: Box<Track>, headers: Vec<MeasureHeader> },
@@ -27,7 +40,8 @@ pub struct Document {
     pub song: Arc<Song>,
     pub path: Option<PathBuf>,
     pub dirty: bool,
-    /// Incremented on every change (drives layout/sequence caches).
+    /// Identifies the song content: changes on every edit and is unique
+    /// across documents (drives layout/sequence caches). Never 0.
     pub revision: u64,
     undo: Vec<UndoEntry>,
     redo: Vec<UndoEntry>,
@@ -35,7 +49,7 @@ pub struct Document {
 
 impl Document {
     pub fn new(song: Song, path: Option<PathBuf>) -> Self {
-        Document { song: Arc::new(song), path, dirty: false, revision: 1, undo: Vec::new(), redo: Vec::new() }
+        Document { song: Arc::new(song), path, dirty: false, revision: next_revision(), undo: Vec::new(), redo: Vec::new() }
     }
 
     pub fn title(&self) -> String {
@@ -85,7 +99,7 @@ impl Document {
         }
         self.redo.clear();
         self.dirty = true;
-        self.revision += 1;
+        self.revision = next_revision();
     }
 
     /// Edit notes/beats of one track. `f` returns whether anything changed.
@@ -120,7 +134,7 @@ impl Document {
     pub fn tweak(&mut self, f: impl FnOnce(&mut Song)) {
         f(Arc::make_mut(&mut self.song));
         self.dirty = true;
-        self.revision += 1;
+        self.revision = next_revision();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -144,7 +158,7 @@ impl Document {
         Self::restore(Arc::make_mut(&mut self.song), &e.before);
         self.redo.push(e);
         self.dirty = true;
-        self.revision += 1;
+        self.revision = next_revision();
         true
     }
 
@@ -153,7 +167,7 @@ impl Document {
         Self::restore(Arc::make_mut(&mut self.song), &e.after);
         self.undo.push(e);
         self.dirty = true;
-        self.revision += 1;
+        self.revision = next_revision();
         true
     }
 
@@ -167,6 +181,24 @@ impl Document {
 mod tests {
     use super::*;
     use tg_model::{BeatRef, Duration, NoteValue};
+
+    #[test]
+    fn revisions_are_unique_across_documents() {
+        // The app starts with a default document, then replaces it with an
+        // opened file. Playback and layout caches compare revisions only,
+        // so the replacement must not reuse the old document's revision,
+        // edited or not.
+        let mut first = Document::new(Song::new_default(), None);
+        let opened = Document::new(Song::new_default(), None);
+        assert_ne!(first.revision, opened.revision);
+        assert_ne!(first.revision, 0);
+
+        let before = first.revision;
+        first.tweak(|s| s.info.name = "x".into());
+        assert_ne!(first.revision, before);
+        let reopened = Document::new(Song::new_default(), None);
+        assert!(![before, first.revision, opened.revision].contains(&reopened.revision));
+    }
 
     #[test]
     fn undo_redo_partial_with_appended_measures() {

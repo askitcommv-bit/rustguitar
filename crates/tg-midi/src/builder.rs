@@ -55,6 +55,16 @@ struct PlayedBeat {
     shift: Tick,
 }
 
+/// MIDI key a note plays: open string + fret + track offset + global
+/// transpose (drums are never transposed). Shared with the UI so it can map
+/// a sounding [`crate::NoteSpan`] back to its string and fret.
+pub fn note_key(track: &Track, percussion: bool, string: u8, fret: i32, transpose: i8) -> i32 {
+    let open = track.string_value(string).unwrap_or(0) as i32;
+    // FIX: drums are never transposed.
+    let shift = if percussion { 0 } else { transpose as i32 + track.offset as i32 };
+    open + fret + shift
+}
+
 pub fn build(song: &Song, opts: &BuildOptions) -> Sequence {
     let order = playback_order(&song.headers, opts.range);
     let tempo_map = TempoMap::from_order(&song.headers, &order);
@@ -168,10 +178,7 @@ impl<'a> Builder<'a> {
     }
 
     fn key_for(&self, track: &Track, percussion: bool, string: u8, fret: i32) -> i32 {
-        let open = track.string_value(string).unwrap_or(0) as i32;
-        // FIX: drums are never transposed.
-        let transpose = if percussion { 0 } else { self.opts.transpose as i32 + track.offset as i32 };
-        open + fret + transpose
+        note_key(track, percussion, string, fret, self.opts.transpose)
     }
 
     #[allow(clippy::too_many_arguments)]

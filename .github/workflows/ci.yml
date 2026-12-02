@@ -1,0 +1,19 @@
+# Builds the workspace and runs every crate's tests on each push and pull request.
+# Windows only, like the releases (the app's online features use WinHTTP).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # build.rs stamps the build number from the commit count
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked

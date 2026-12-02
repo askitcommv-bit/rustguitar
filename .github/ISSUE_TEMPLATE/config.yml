@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: RustGuitar website
+    url: https://askit.fun/rustguitar/
+    about: Features, screenshots and questions answered.
+  - name: Support RustGuitar
+    url: https://askit.fun/rustguitar/support/
+    about: RustGuitar is free; support keeps it that way.

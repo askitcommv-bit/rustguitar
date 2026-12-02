@@ -13,6 +13,11 @@ pub struct Settings {
     pub show_notation: bool,
     pub show_tab: bool,
     pub show_fretboard: bool,
+    /// The edit panel (durations, effects...) on the left.
+    pub show_inspector: bool,
+    pub trainer: TrainerSettings,
+    /// Stack all tracks in the score view instead of showing only the current one.
+    pub multi_track: bool,
     pub dark: bool,
     pub metronome: bool,
     pub count_in: bool,
@@ -31,6 +36,9 @@ impl Default for Settings {
             show_notation: true,
             show_tab: true,
             show_fretboard: true,
+            show_inspector: true,
+            trainer: TrainerSettings::default(),
+            multi_track: false,
             dark: false,
             metronome: false,
             count_in: false,
@@ -50,8 +58,9 @@ impl Settings {
         self.last_dir = p.parent().map(|d| d.to_path_buf());
     }
 
-    /// First SoundFont found next to the executable or in the working dir.
-    pub fn find_soundfont() -> Option<PathBuf> {
+    /// Folders searched for SoundFonts, in order: the working dir, next to
+    /// the executable, and the ones downloaded with Player → Get SoundFonts.
+    pub fn soundfont_dirs() -> Vec<PathBuf> {
         let mut dirs = vec![PathBuf::from("soundfont")];
         if let Ok(exe) = std::env::current_exe()
             && let Some(d) = exe.parent()
@@ -59,7 +68,13 @@ impl Settings {
             dirs.push(d.join("soundfont"));
             dirs.push(d.join("../../soundfont"));
         }
-        for d in dirs {
+        dirs.push(Self::user_soundfont_dir());
+        dirs
+    }
+
+    /// First SoundFont found in [`Settings::soundfont_dirs`].
+    pub fn find_soundfont() -> Option<PathBuf> {
+        for d in Self::soundfont_dirs() {
             if let Ok(rd) = std::fs::read_dir(&d) {
                 let mut found: Vec<PathBuf> = rd
                     .filter_map(|e| e.ok().map(|e| e.path()))
@@ -72,5 +87,61 @@ impl Settings {
             }
         }
         None
+    }
+
+    /// Where downloaded SoundFonts go: the per-user *local* data folder
+    /// (`%LOCALAPPDATA%\RustGuitar\soundfont`), since they are large and
+    /// shouldn't roam with the profile; elsewhere next to the settings.
+    pub fn user_soundfont_dir() -> PathBuf {
+        #[cfg(windows)]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) {
+            return local.join(crate::build_info::NAME).join("soundfont");
+        }
+        crate::product::data_dir().join("soundfont")
+    }
+
+    /// The user's Downloads folder, where browser downloads land.
+    pub fn downloads_dir() -> Option<PathBuf> {
+        std::env::home_dir().map(|h| h.join("Downloads")).filter(|d| d.is_dir())
+    }
+}
+
+/// Speed trainer setup, as the user enters it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TrainerSettings {
+    pub enabled: bool,
+    /// Start, target and step in BPM instead of percent of the written tempo.
+    pub bpm: bool,
+    pub start: f32,
+    pub target: f32,
+    pub step: f32,
+    /// Loops played at each speed before stepping up.
+    pub every: u32,
+}
+
+impl Default for TrainerSettings {
+    fn default() -> Self {
+        TrainerSettings { enabled: false, bpm: false, start: 70.0, target: 100.0, step: 5.0, every: 2 }
+    }
+}
+
+impl TrainerSettings {
+    pub fn ramp(&self) -> tg_player::SpeedRamp {
+        let amount = |v: f32| if self.bpm { tg_player::Amount::Bpm(v as f64) } else { tg_player::Amount::Percent(v as f64) };
+        tg_player::SpeedRamp { start: amount(self.start), target: amount(self.target), step: amount(self.step), every: self.every.max(1) }
+    }
+
+    /// Switch units, converting the values with the written tempo.
+    pub fn set_bpm(&mut self, bpm: bool, base_bpm: f32) {
+        if bpm == self.bpm || base_bpm <= 0.0 {
+            self.bpm = bpm;
+            return;
+        }
+        let k = if bpm { base_bpm / 100.0 } else { 100.0 / base_bpm };
+        for v in [&mut self.start, &mut self.target, &mut self.step] {
+            *v = (*v * k).round().max(1.0);
+        }
+        self.bpm = bpm;
     }
 }

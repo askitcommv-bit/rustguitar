@@ -1,13 +1,15 @@
 //! Score rendering (standard notation + tablature) and mouse interaction.
 //!
 //! Only systems that intersect the viewport are painted; the layout is
-//! cached and recomputed only when the song, width, zoom or track changes.
+//! cached and recomputed only when the song, width, zoom or shown tracks
+//! change. In multi-track mode every system stacks one staff per track.
 
 use crate::editor::Caret;
 use crate::fonts;
 use crate::notation::{self, Accidental, AccidentalState};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, vec2};
-use tg_layout::{Layout, LayoutOptions, MeasureLayout, Metrics, layout_track};
+use std::time::{Duration, Instant};
+use tg_layout::{Layout, LayoutOptions, MeasureLayout, Metrics, layout_measures, layout_tracks};
 use tg_model::*;
 
 #[derive(Clone, Copy)]
@@ -18,31 +20,28 @@ pub struct Palette {
     pub caret: Color32,
     pub play: Color32,
     pub play_bg: Color32,
+    pub select: Color32,
+    /// Fill behind tab numbers that are sounding right now.
+    pub sounding: Color32,
     pub number: Color32,
 }
 
 impl Palette {
+    /// Paper colours derived from the app theme: caret and selection in the
+    /// accent, playback in the play colour.
     pub fn new(dark: bool) -> Self {
-        if dark {
-            Palette {
-                paper: Color32::from_rgb(30, 31, 34),
-                ink: Color32::from_rgb(222, 222, 222),
-                faint: Color32::from_rgb(110, 110, 115),
-                caret: Color32::from_rgb(255, 90, 90),
-                play: Color32::from_rgb(90, 170, 255),
-                play_bg: Color32::from_rgba_unmultiplied(90, 170, 255, 28),
-                number: Color32::from_rgb(255, 120, 110),
-            }
-        } else {
-            Palette {
-                paper: Color32::WHITE,
-                ink: Color32::from_rgb(30, 30, 30),
-                faint: Color32::from_rgb(160, 160, 160),
-                caret: Color32::from_rgb(220, 30, 30),
-                play: Color32::from_rgb(30, 110, 230),
-                play_bg: Color32::from_rgba_unmultiplied(255, 60, 60, 22),
-                number: Color32::from_rgb(200, 40, 30),
-            }
+        let t = crate::ui_kit::Tokens::for_dark(dark);
+        let alpha = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+        Palette {
+            paper: t.surface,
+            ink: if dark { Color32::from_rgb(222, 222, 222) } else { Color32::from_rgb(30, 30, 30) },
+            faint: if dark { Color32::from_rgb(110, 110, 115) } else { Color32::from_rgb(160, 160, 160) },
+            caret: t.accent,
+            play: t.play,
+            play_bg: alpha(t.play, if dark { 24 } else { 18 }),
+            select: alpha(t.accent, if dark { 40 } else { 32 }),
+            sounding: alpha(t.play, if dark { 70 } else { 48 }),
+            number: t.accent,
         }
     }
 }
@@ -50,7 +49,8 @@ impl Palette {
 #[derive(Clone, Copy, PartialEq)]
 struct LayoutKey {
     revision: u64,
-    track: usize,
+    /// `None` = all tracks (multi-track view).
+    track: Option<usize>,
     width: i32,
     zoom: i32,
     notation: bool,
@@ -64,12 +64,29 @@ pub struct ScoreView {
     pub show_tab: bool,
     pub follow: bool,
     pub music_font: bool,
+    /// Stack every track's staff in each system.
+    pub multi_track: bool,
     last_play_system: Option<usize>,
     last_caret: Option<Caret>,
+    /// Track and last (measure, beat) of a drag selection in progress.
+    drag: Option<(usize, (usize, usize))>,
+    preview: Preview,
 }
 
 pub enum ScoreAction {
-    SetCaret { measure: usize, beat: usize, string: Option<u8> },
+    /// A click on a beat; `extend` = Shift held or a drag (extend the selection).
+    SetCaret { track: usize, measure: usize, beat: usize, string: Option<u8>, extend: bool },
+    /// Chosen from the right-click menu.
+    Command(ScoreCommand),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreCommand {
+    LoopSelection,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
 }
 
 /// Everything the view needs to know about the app state for one frame.
@@ -77,6 +94,10 @@ pub struct ScoreFrame<'a> {
     pub song: &'a Song,
     pub revision: u64,
     pub caret: Caret,
+    /// Selected range of the caret's track.
+    pub selection: Option<Span>,
+    /// Something to paste (enables Paste in the right-click menu).
+    pub can_paste: bool,
     pub play: Option<(usize, Tick)>,
     pub playing: bool,
     pub dark: bool,
@@ -91,15 +112,18 @@ impl ScoreView {
             show_tab: true,
             follow: true,
             music_font,
+            multi_track: false,
             last_play_system: None,
             last_caret: None,
+            drag: None,
+            preview: Preview::default(),
         }
     }
 
     fn layout(&mut self, song: &Song, revision: u64, track: usize, width: f32) -> &Layout {
         let key = LayoutKey {
             revision,
-            track,
+            track: (!self.multi_track).then_some(track),
             width: width as i32,
             zoom: (self.zoom * 100.0) as i32,
             notation: self.show_notation,
@@ -107,7 +131,11 @@ impl ScoreView {
         };
         if self.cache.as_ref().map(|c| c.0 != key).unwrap_or(true) {
             let opts = LayoutOptions { width, zoom: self.zoom, show_notation: key.notation, show_tab: key.tab };
-            self.cache = Some((key, layout_track(song, track, opts)));
+            let tracks: Vec<usize> = match key.track {
+                Some(t) => vec![t],
+                None => (0..song.tracks.len()).collect(),
+            };
+            self.cache = Some((key, layout_tracks(song, &tracks, opts)));
         }
         &self.cache.as_ref().expect("just set").1
     }
@@ -122,43 +150,80 @@ impl ScoreView {
         let layout = self.layout(f.song, f.revision, f.caret.track, width).clone();
         let mut action = None;
         let mut play_system = None;
+        // vertical extent of the caret's staff (for scrolling it into view)
+        let caret_range = layout.staff_of(f.caret.track).map(|s| layout.staves[s].metrics.content_range());
 
         egui::ScrollArea::both().auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-            let (resp, painter) = ui.allocate_painter(vec2(width, layout.height.max(viewport.height())), Sense::click());
+            let (resp, painter) = ui.allocate_painter(vec2(width, layout.height.max(viewport.height())), Sense::click_and_drag());
             let origin = resp.rect.min;
             painter.rect_filled(resp.rect, 0.0, pal.paper);
-            let ctx = Ctx { painter: &painter, origin, m: &layout.metrics, pal, song: f.song, track: f.caret.track, music_font };
+            let page = Page { painter: &painter, origin, layout: &layout, pal, song: f.song, music_font };
 
             for (_, sys) in layout.visible_systems(viewport.min.y, viewport.max.y) {
-                ctx.system(sys, f);
+                page.system(sys, f);
             }
 
-            // playback cursor
+            // playback cursor, across all staves
             if let Some((measure, tick)) = f.play
                 && let Some((x, sy)) = layout.x_for_tick(f.song, f.caret.track, measure, tick)
             {
-                let (top, bottom) = layout.metrics.content_range();
+                let (top, bottom) = layout.content_range();
                 let p0 = origin + vec2(x, sy + top - 6.0);
                 let p1 = origin + vec2(x, sy + bottom + 6.0);
                 painter.line_segment([p0, p1], Stroke::new(2.0, pal.play));
                 play_system = Some((sy, top, bottom));
             }
 
-            if let Some(pos) = resp.interact_pointer_pos()
-                && resp.clicked()
-            {
+            // click: caret (Shift extends); drag: select from the press point
+            // to the beat under the pointer, within the track it started in
+            let hit_at = |pos: Pos2| {
                 let local = pos - origin;
-                if let Some(hit) = layout.hit_test(local.x, local.y)
-                    && let Some(beat) = hit.beat
-                {
-                    action = Some(ScoreAction::SetCaret { measure: hit.measure, beat, string: hit.string });
+                layout.hit_test(local.x, local.y).and_then(|h| h.beat.map(|b| (h, b)))
+            };
+            let shift = ui.input(|i| i.modifiers.shift);
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                if let Some((hit, beat)) = ui.input(|i| i.pointer.press_origin()).and_then(hit_at) {
+                    action =
+                        Some(ScoreAction::SetCaret { track: hit.track, measure: hit.measure, beat, string: hit.string, extend: shift });
+                    self.drag = Some((hit.track, (hit.measure, beat)));
                 }
+            } else if resp.dragged_by(egui::PointerButton::Primary) {
+                if let (Some((track, last)), Some((hit, beat))) = (self.drag, resp.interact_pointer_pos().and_then(hit_at))
+                    && hit.track == track
+                    && (hit.measure, beat) != last
+                {
+                    action = Some(ScoreAction::SetCaret { track, measure: hit.measure, beat, string: None, extend: true });
+                    self.drag = Some((track, (hit.measure, beat)));
+                }
+            } else if resp.clicked()
+                && let Some((hit, beat)) = resp.interact_pointer_pos().and_then(hit_at)
+            {
+                action = Some(ScoreAction::SetCaret { track: hit.track, measure: hit.measure, beat, string: hit.string, extend: shift });
             }
+            if resp.drag_stopped() {
+                self.drag = None;
+            }
+            resp.context_menu(|ui| {
+                let selected = f.selection.is_some();
+                let mut pick = |ui: &mut egui::Ui, enabled: bool, label: &str, shortcut: &str, cmd: ScoreCommand| {
+                    if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+                        action = Some(ScoreAction::Command(cmd));
+                        ui.close();
+                    }
+                };
+                let loop_label = if selected { "Loop selection" } else { "Loop this measure" };
+                pick(ui, true, loop_label, "Ctrl+L", ScoreCommand::LoopSelection);
+                ui.separator();
+                pick(ui, selected, "Cut", "Ctrl+X", ScoreCommand::Cut);
+                pick(ui, selected, "Copy", "Ctrl+C", ScoreCommand::Copy);
+                pick(ui, f.can_paste, "Paste", "Ctrl+V", ScoreCommand::Paste);
+                pick(ui, selected, "Delete selection", "Del", ScoreCommand::Delete);
+            });
 
             // keep the playing line (or the caret after keyboard moves) in view
             if f.playing && follow {
                 if let Some((sy, top, bottom)) = play_system {
-                    let si = (sy / layout.metrics.system_height) as usize;
+                    let si = (sy / layout.system_height) as usize;
                     if self.last_play_system != Some(si) {
                         self.last_play_system = Some(si);
                         let r = Rect::from_min_max(origin + vec2(0.0, sy + top - 30.0), origin + vec2(10.0, sy + bottom + 40.0));
@@ -167,8 +232,10 @@ impl ScoreView {
                 }
             } else {
                 self.last_play_system = None;
-                if caret_changed && let Some((sys, m)) = layout.measure(f.caret.measure) {
-                    let (top, bottom) = layout.metrics.content_range();
+                if caret_changed
+                    && let Some((sys, m)) = layout.measure(f.caret.measure)
+                    && let Some((top, bottom)) = caret_range
+                {
                     let r = Rect::from_min_max(
                         origin + vec2(m.x, sys.y + top - 20.0),
                         origin + vec2(m.right().min(width), sys.y + bottom + 20.0),
@@ -181,6 +248,139 @@ impl ScoreView {
     }
 }
 
+/// How long the pointer must rest on a measure before its preview appears,
+/// so sweeping across the grid renders nothing.
+const PREVIEW_DWELL: Duration = Duration::from_millis(350);
+const PREVIEW_ZOOM: f32 = 0.85;
+
+#[derive(Clone, Copy, PartialEq)]
+struct PreviewKey {
+    revision: u64,
+    track: usize,
+    measure: usize,
+    notation: bool,
+    tab: bool,
+}
+
+/// Hover preview of one measure: dwell timer and the cached one-measure layout.
+#[derive(Default)]
+struct Preview {
+    /// (track, measure) under the pointer and since when.
+    target: Option<((usize, usize), Instant)>,
+    cache: Option<(PreviewKey, Layout)>,
+}
+
+impl ScoreView {
+    /// Hover preview of a measure of any track, drawn with the score renderer
+    /// above `anchor` (the hovered cell). Call every frame with what is hovered
+    /// (`None` when nothing is); it appears after a short rest and lays out
+    /// only that one measure, once per (track, measure, edit).
+    pub fn measure_preview(&mut self, ctx: &egui::Context, song: &Song, revision: u64, hovered: Option<(usize, usize, Rect)>, dark: bool) {
+        let Some((track, measure, anchor)) = hovered.filter(|h| h.0 < song.tracks.len() && h.1 < song.headers.len()) else {
+            self.preview.target = None;
+            return;
+        };
+        let now = Instant::now();
+        let since = match self.preview.target {
+            Some((t, since)) if t == (track, measure) => since,
+            _ => {
+                self.preview.target = Some(((track, measure), now));
+                now
+            }
+        };
+        let rested = now - since;
+        if rested < PREVIEW_DWELL {
+            ctx.request_repaint_after(PREVIEW_DWELL - rested);
+            return;
+        }
+
+        let key = PreviewKey { revision, track, measure, notation: self.show_notation, tab: self.show_tab || !self.show_notation };
+        if self.preview.cache.as_ref().is_none_or(|c| c.0 != key) {
+            let opts = LayoutOptions { width: 2000.0, zoom: PREVIEW_ZOOM, show_notation: key.notation, show_tab: key.tab };
+            self.preview.cache = Some((key, layout_measures(song, &[track], measure..measure + 1, opts)));
+        }
+        let Some((_, layout)) = &self.preview.cache else { return };
+        let Some((sys, ml)) = layout.measure(measure) else { return };
+        let size = vec2(ml.right() + layout.margin_x, layout.system_height);
+        let pal = Palette::new(dark);
+        let music_font = self.music_font;
+        let t = crate::ui_kit::Tokens::for_dark(dark);
+        let title = format!("{} · bar {}", song.tracks[track].name, measure + 1);
+        // nothing is under the caret or selected in a preview
+        let caret = Caret { track: usize::MAX, ..Caret::default() };
+        let frame = ScoreFrame { song, revision, caret, selection: None, can_paste: false, play: None, playing: false, dark };
+        egui::Area::new(egui::Id::unique("measure_preview"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(egui::pos2(anchor.min.x - 24.0, anchor.min.y - 8.0))
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.label(egui::RichText::new(title).size(11.5).color(t.text_muted));
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 4.0, pal.paper);
+                    let page = Page { painter: &painter, origin: rect.min - vec2(0.0, sys.y), layout, pal, song, music_font };
+                    page.system(sys, &frame);
+                });
+            });
+    }
+}
+
+/// Drawing context for the whole page (all staves).
+struct Page<'a> {
+    painter: &'a egui::Painter,
+    origin: Pos2,
+    layout: &'a Layout,
+    pal: Palette,
+    song: &'a Song,
+    music_font: bool,
+}
+
+impl Page<'_> {
+    fn system(&self, sys: &tg_layout::SystemLayout, f: &ScoreFrame) {
+        let Some(first) = sys.measures.first() else { return };
+        let x0 = first.x;
+        let z = self.layout.zoom;
+        let (top, bottom) = self.layout.content_range();
+
+        // background for the playing measure, across all staves
+        if let Some((mi, _)) = f.play
+            && let Some(ml) = sys.measures.iter().find(|ml| ml.index == mi)
+        {
+            let r = Rect::from_min_max(self.origin + vec2(ml.x, sys.y + top - 8.0), self.origin + vec2(ml.right(), sys.y + bottom + 8.0));
+            self.painter.rect_filled(r, 0.0, self.pal.play_bg);
+        }
+
+        for (si, staff) in self.layout.staves.iter().enumerate() {
+            let ctx = Ctx {
+                painter: self.painter,
+                origin: self.origin,
+                m: &staff.metrics,
+                pal: self.pal,
+                song: self.song,
+                track: staff.track,
+                staff: si,
+                music_font: self.music_font,
+            };
+            ctx.system(sys, f, si == 0);
+            if self.layout.label_width > 0.0 {
+                ctx.track_label(sys.y, self.layout.margin_x, self.layout.label_width, staff.track == f.caret.track);
+            }
+        }
+
+        // bracket joining the staves of a system
+        if self.layout.staves.len() > 1 {
+            let x = x0 - 4.0 * z;
+            let p = |y: f32| self.origin + vec2(x, sys.y + y);
+            self.painter.line_segment([p(top), p(bottom)], Stroke::new(2.0 * z, self.pal.ink));
+        }
+    }
+}
+
+/// Drawing context for one staff.
+#[derive(Clone, Copy)]
 struct Ctx<'a> {
     painter: &'a egui::Painter,
     origin: Pos2,
@@ -188,6 +388,8 @@ struct Ctx<'a> {
     pal: Palette,
     song: &'a Song,
     track: usize,
+    /// Index of this staff in the layout.
+    staff: usize,
     music_font: bool,
 }
 
@@ -219,7 +421,52 @@ impl<'a> Ctx<'a> {
         self.painter.line_segment([self.p(a.0, a.1), self.p(b.0, b.1)], Stroke::new(w, c));
     }
 
-    fn system(&self, sys: &tg_layout::SystemLayout, f: &ScoreFrame) {
+    /// Track name in the left gutter of a multi-track system, clipped to it.
+    fn track_label(&self, y: f32, x: f32, width: f32, current: bool) {
+        let (top, bottom) = self.m.content_range();
+        let name = &self.song.tracks[self.track].name;
+        let color = if current { self.pal.caret } else { self.pal.ink };
+        let clip = Rect::from_min_max(self.p(x, y + top - 10.0), self.p(x + width - 6.0 * self.z(), y + bottom + 10.0));
+        self.painter.with_clip_rect(clip).text(
+            self.p(x, y + (top + bottom) / 2.0),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(10.0 * self.z()),
+            color,
+        );
+    }
+
+    /// Selection highlight behind one measure of this staff.
+    fn selection(&self, ml: &MeasureLayout, y: f32, span: Span, measure: &Measure) {
+        let z = self.z();
+        let h = &self.song.headers[ml.index];
+        let (x0, x1) = match span {
+            Span::Measures { first, last } => {
+                if !(first..=last).contains(&ml.index) {
+                    return;
+                }
+                (ml.x, ml.right())
+            }
+            Span::Beats { from, to, .. } => {
+                if to < h.start || from >= h.end() {
+                    return;
+                }
+                let bx = ml.beat_x(self.staff);
+                let mut selected = measure.beats.iter().zip(bx).filter(|(b, _)| (from..=to).contains(&b.start)).map(|(_, &x)| x);
+                let Some(first) = selected.next() else { return };
+                let last = selected.next_back().unwrap_or(first);
+                let pad = 12.0 * z;
+                let left = if from < h.start { ml.x } else { first - pad };
+                let right = if to >= h.end() { ml.right() } else { last + pad };
+                (left, right)
+            }
+        };
+        let (top, bottom) = self.m.content_range();
+        let r = Rect::from_min_max(self.p(x0, y + top - 8.0 * z), self.p(x1, y + bottom + 8.0 * z));
+        self.painter.rect_filled(r, 0.0, self.pal.select);
+    }
+
+    fn system(&self, sys: &tg_layout::SystemLayout, f: &ScoreFrame, first_staff: bool) {
         let m = self.m;
         let y = sys.y;
         let Some(first) = sys.measures.first() else { return };
@@ -228,15 +475,6 @@ impl<'a> Ctx<'a> {
         let x1 = last.right();
         let ink = self.pal.ink;
         let staff = Color32::from_gray(if f.dark { 120 } else { 150 });
-
-        // background for the playing measure and the caret measure
-        for ml in &sys.measures {
-            let (top, bottom) = m.content_range();
-            let r = Rect::from_min_max(self.p(ml.x, y + top - 8.0), self.p(ml.right(), y + bottom + 8.0));
-            if f.play.map(|(mi, _)| mi == ml.index).unwrap_or(false) {
-                self.painter.rect_filled(r, 0.0, self.pal.play_bg);
-            }
-        }
 
         if m.show_notation {
             for i in 0..5 {
@@ -261,7 +499,7 @@ impl<'a> Ctx<'a> {
         }
 
         for (k, ml) in sys.measures.iter().enumerate() {
-            self.measure(ml, y, k == 0, f);
+            self.measure(ml, y, k == 0, first_staff, f);
         }
         // final barline of the system
         self.barline(x1, y, ink, 1.0);
@@ -282,7 +520,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn measure(&self, ml: &MeasureLayout, y: f32, first_in_system: bool, f: &ScoreFrame) {
+    fn measure(&self, ml: &MeasureLayout, y: f32, first_in_system: bool, first_staff: bool, f: &ScoreFrame) {
         let m = self.m;
         let z = self.z();
         let pal = self.pal;
@@ -291,27 +529,19 @@ impl<'a> Ctx<'a> {
         let track = &song.tracks[self.track];
         let measure = &track.measures[ml.index];
         let percussion = song.track_is_percussion(self.track);
+        let beat_x = ml.beat_x(self.staff);
+        let is_caret_track = self.track == f.caret.track;
 
-        self.barline(ml.x, y, pal.ink, 1.0);
-        // measure number
-        self.text(ml.x + 2.0 * z, y + m.content_range().0 - 12.0 * z, Align2::LEFT_BOTTOM, &(ml.index + 1).to_string(), 9.0, pal.number);
-
-        // marker / tempo / text above
-        let mut top_x = ml.x + 18.0 * z;
-        if let Some(marker) = &h.marker {
-            let c = Color32::from_rgb(marker.color.r, marker.color.g, marker.color.b);
-            self.text(top_x, y + 4.0 * z, Align2::LEFT_TOP, &marker.title, 11.0, c);
-            top_x += 10.0 * z + marker.title.len() as f32 * 6.0 * z;
+        if is_caret_track && let Some(span) = f.selection {
+            self.selection(ml, y, span, measure);
         }
-        let prev_tempo = ml.index.checked_sub(1).map(|i| song.headers[i].tempo);
-        if prev_tempo != Some(h.tempo) {
-            let bpm = h.tempo.quarter_bpm();
-            let s = if (bpm - bpm.round()).abs() < 0.05 { format!("♩ = {}", bpm.round()) } else { format!("♩ = {bpm:.1}") };
-            self.text(top_x, y + 4.0 * z, Align2::LEFT_TOP, &s, 11.0, pal.ink);
+        self.barline(ml.x, y, pal.ink, 1.0);
+        if first_staff {
+            self.measure_header(ml, y);
         }
 
         // repeats
-        let (top, bottom) = m.content_range();
+        let top = m.content_range().0;
         if h.repeat_open {
             let x = ml.x + 2.0 * z;
             self.barline(x, y, pal.ink, 3.0);
@@ -323,18 +553,10 @@ impl<'a> Ctx<'a> {
             self.barline(x - 1.5 * z, y, pal.ink, 3.0);
             self.barline(x - 5.0 * z, y, pal.ink, 1.0);
             self.repeat_dots(x - 9.0 * z, y);
-            if h.repeat_close > 1 {
+            if h.repeat_close > 1 && first_staff {
                 self.text(x - 4.0 * z, y + top - 4.0 * z, Align2::RIGHT_BOTTOM, &format!("x{}", h.repeat_close + 1), 10.0, pal.ink);
             }
         }
-        if h.repeat_alternative != 0 {
-            let endings: Vec<String> = (0..16).filter(|b| h.repeat_alternative & (1 << b) != 0).map(|b| format!("{}.", b + 1)).collect();
-            let by = y + top - 22.0 * z;
-            self.line((ml.x + 2.0 * z, by), (ml.right() - 4.0 * z, by), 1.0, pal.ink);
-            self.line((ml.x + 2.0 * z, by), (ml.x + 2.0 * z, by + 8.0 * z), 1.0, pal.ink);
-            self.text(ml.x + 16.0 * z, by + 1.0 * z, Align2::LEFT_TOP, &endings.join(" "), 9.0, pal.ink);
-        }
-        let _ = bottom;
 
         // clef / key / time signature
         let mut hx = ml.x + 6.0 * z;
@@ -343,7 +565,7 @@ impl<'a> Ctx<'a> {
                 self.clef(hx, y, measure.clef);
                 hx += 30.0 * z;
             }
-            if ml.show_key {
+            if ml.staves[self.staff].show_key {
                 hx = self.key_signature(hx, y, measure.key_signature, measure.clef);
             }
         } else if first_in_system {
@@ -366,8 +588,9 @@ impl<'a> Ctx<'a> {
         }
 
         // caret
-        if f.caret.measure == ml.index
-            && let Some(&bx) = ml.beat_x.get(f.caret.beat)
+        if is_caret_track
+            && f.caret.measure == ml.index
+            && let Some(&bx) = beat_x.get(f.caret.beat)
         {
             let w = 9.0 * z;
             if m.show_tab {
@@ -386,7 +609,8 @@ impl<'a> Ctx<'a> {
             }
         }
 
-        // beats
+        // beats (and where playback is inside this measure, relative to its start)
+        let play_at = f.play.filter(|(mi, _)| *mi == ml.index).map(|(_, tick)| tick - h.start);
         let two_voices = measure.beats.iter().any(|b| !b.voices[1].empty && !b.voices[1].notes.is_empty());
         for v in 0..MAX_VOICES {
             let entries: Vec<Entry> = measure
@@ -394,7 +618,7 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(_, b)| !b.voices[v].empty)
-                .filter_map(|(bi, b)| ml.beat_x.get(bi).map(|&x| Entry { x, voice: &b.voices[v], offset: b.start - h.start }))
+                .filter_map(|(bi, b)| beat_x.get(bi).map(|&x| Entry { x, voice: &b.voices[v], offset: b.start - h.start }))
                 .collect();
             if entries.is_empty() {
                 continue;
@@ -406,13 +630,13 @@ impl<'a> Ctx<'a> {
                 self.tab_rhythm(y, &entries, h, color);
             }
             if m.show_tab {
-                self.tab_voice(y, ml, &entries, measure, v, color);
+                self.tab_voice(y, ml, &entries, measure, v, color, play_at);
             }
         }
 
         // beat level decorations (text, strokes, chords)
         for (bi, b) in measure.beats.iter().enumerate() {
-            let Some(&x) = ml.beat_x.get(bi) else { continue };
+            let Some(&x) = beat_x.get(bi) else { continue };
             if let Some(t) = &b.text {
                 self.text(x, y + m.content_range().0 - 26.0 * z, Align2::LEFT_BOTTOM, t, 10.0, pal.ink);
             }
@@ -429,6 +653,39 @@ impl<'a> Ctx<'a> {
                 self.line((sx, tip), (sx - 3.0 * z, tip + d * 5.0 * z), 1.2, pal.ink);
                 self.line((sx, tip), (sx + 3.0 * z, tip + d * 5.0 * z), 1.2, pal.ink);
             }
+        }
+    }
+
+    /// Measure number, marker, tempo and alternate-ending bracket (drawn
+    /// once per system, above the first staff).
+    fn measure_header(&self, ml: &MeasureLayout, y: f32) {
+        let m = self.m;
+        let z = self.z();
+        let pal = self.pal;
+        let song = self.song;
+        let h = &song.headers[ml.index];
+        let top = m.content_range().0;
+        self.text(ml.x + 2.0 * z, y + top - 12.0 * z, Align2::LEFT_BOTTOM, &(ml.index + 1).to_string(), 9.0, pal.number);
+
+        // marker / tempo / text above
+        let mut top_x = ml.x + 18.0 * z;
+        if let Some(marker) = &h.marker {
+            let c = Color32::from_rgb(marker.color.r, marker.color.g, marker.color.b);
+            self.text(top_x, y + 4.0 * z, Align2::LEFT_TOP, &marker.title, 11.0, c);
+            top_x += 10.0 * z + marker.title.len() as f32 * 6.0 * z;
+        }
+        let prev_tempo = ml.index.checked_sub(1).map(|i| song.headers[i].tempo);
+        if prev_tempo != Some(h.tempo) {
+            let bpm = h.tempo.quarter_bpm();
+            let s = if (bpm - bpm.round()).abs() < 0.05 { format!("♩ = {}", bpm.round()) } else { format!("♩ = {bpm:.1}") };
+            self.text(top_x, y + 4.0 * z, Align2::LEFT_TOP, &s, 11.0, pal.ink);
+        }
+        if h.repeat_alternative != 0 {
+            let endings: Vec<String> = (0..16).filter(|b| h.repeat_alternative & (1 << b) != 0).map(|b| format!("{}.", b + 1)).collect();
+            let by = y + top - 22.0 * z;
+            self.line((ml.x + 2.0 * z, by), (ml.right() - 4.0 * z, by), 1.0, pal.ink);
+            self.line((ml.x + 2.0 * z, by), (ml.x + 2.0 * z, by + 8.0 * z), 1.0, pal.ink);
+            self.text(ml.x + 16.0 * z, by + 1.0 * z, Align2::LEFT_TOP, &endings.join(" "), 9.0, pal.ink);
         }
     }
 
@@ -832,13 +1089,16 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn tab_voice(&self, y: f32, ml: &MeasureLayout, entries: &[Entry], measure: &Measure, v: usize, color: Color32) {
+    #[allow(clippy::too_many_arguments)]
+    fn tab_voice(&self, y: f32, ml: &MeasureLayout, entries: &[Entry], measure: &Measure, v: usize, color: Color32, play_at: Option<Tick>) {
         let m = self.m;
         let z = self.z();
         let pal = self.pal;
         let font = 11.0;
         for (ei, e) in entries.iter().enumerate() {
             let mut labels: Vec<&str> = Vec::new();
+            // sounding now: playback is between this entry's start and end
+            let sounding = play_at.is_some_and(|at| e.offset <= at && at < e.offset + e.voice.duration.ticks());
             for n in &e.voice.notes {
                 let sy = y + m.string_y(n.string);
                 let ef = &n.effect;
@@ -854,7 +1114,18 @@ impl<'a> Ctx<'a> {
                 let w = (s.len() as f32 * 6.2 + 3.0) * z;
                 let bg = Rect::from_center_size(self.p(e.x, sy), vec2(w, m.tab_gap * 0.9));
                 self.painter.rect_filled(bg, 0.0, pal.paper);
-                let c = if n.tied { pal.faint } else { color };
+                if sounding {
+                    let hi = Rect::from_center_size(self.p(e.x, sy), vec2(w + 7.0 * z, m.tab_gap * 1.15));
+                    self.painter.rect_filled(hi, 4.0 * z, pal.sounding);
+                    self.painter.rect_stroke(hi, 4.0 * z, Stroke::new(1.5, pal.play), StrokeKind::Inside);
+                }
+                let c = if sounding {
+                    pal.ink
+                } else if n.tied {
+                    pal.faint
+                } else {
+                    color
+                };
                 self.text(e.x, sy, Align2::CENTER_CENTER, &s, font, c);
                 if let Some(g) = ef.grace {
                     let gs = if g.dead { "x".to_string() } else { g.fret.to_string() };

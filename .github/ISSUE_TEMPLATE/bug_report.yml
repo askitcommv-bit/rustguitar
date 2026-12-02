@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in RustGuitar doesn't work, plays wrong or looks wrong.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From the window title, e.g. "RustGuitar 0.1.1 (build 12 · 5fe4f65)", or Help → About.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open song.gp5
+        2. Select bars 3 to 5 and press Ctrl+L
+        3. ...
+  - type: dropdown
+    id: format
+    attributes:
+      label: File type, if a file is involved
+      options:
+        - Not about a file
+        - Guitar Pro 3, 4 or 5 (.gp3, .gp4, .gp5)
+        - Guitar Pro 6 (.gpx)
+        - Guitar Pro 7 or 8 (.gp)
+        - TuxGuitar (.tg)
+        - MIDI (.mid)
+  - type: dropdown
+    id: sound
+    attributes:
+      label: Sound output, if it's about playback
+      options:
+        - Not about playback
+        - Built-in SoundFont synth
+        - System MIDI port (e.g. Microsoft GS Wavetable Synth)
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Attach the file if you can share it (zip it first), a screenshot, or the crash message.

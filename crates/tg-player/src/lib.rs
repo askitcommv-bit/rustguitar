@@ -9,11 +9,13 @@ mod engine;
 mod midiport;
 mod shared;
 mod synth;
+mod trainer;
 
 pub use command::{Command, CountIn};
 pub use engine::Engine;
 pub use midiport::list_ports;
 pub use shared::Shared;
+pub use trainer::{Amount, SpeedRamp, Trainer};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -226,6 +228,12 @@ impl Player {
 
     pub fn is_playing(&self) -> bool {
         self.shared.is_playing()
+    }
+
+    /// Raw count of loop wraps since the output was opened. It restarts at 0
+    /// when the output is reopened; [`Trainer`] copes with that.
+    pub fn loop_passes(&self) -> u32 {
+        self.shared.loop_passes.load(Ordering::Acquire)
     }
 
     pub fn is_counting_in(&self) -> bool {

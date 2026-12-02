@@ -11,7 +11,7 @@ pub mod sequence;
 pub mod smf;
 pub mod tempo_map;
 
-pub use builder::{BuildOptions, build};
+pub use builder::{BuildOptions, build, note_key};
 pub use message::MidiMessage;
 pub use sequence::{GLOBAL_TRACK, METRONOME_TRACK, NoteSpan, SeqEvent, Sequence};
 pub use tempo_map::TempoMap;

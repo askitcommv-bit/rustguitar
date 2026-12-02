@@ -1,7 +1,10 @@
-//! Side and bottom panels: edit palette, track table/mixer, fretboard.
+//! Side and bottom panels: edit palette, track list/mixer, fretboard.
+//! They report what the user did as `PanelAction`s; the app applies them.
 
 use crate::editor::{Editor, Toggle};
-use egui::{Color32, RichText, Sense, Stroke, Ui, vec2};
+use crate::fonts;
+use crate::ui_kit::{Icon, Tokens, widgets};
+use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use tg_model::*;
 
 /// Something a panel asks the app to do.
@@ -24,254 +27,359 @@ pub enum PanelAction {
     DeleteNote,
 }
 
-fn tool(ui: &mut Ui, label: &str, selected: bool, tip: &str) -> bool {
-    ui.add(egui::Button::selectable(selected, RichText::new(label).size(14.0)).min_size(vec2(30.0, 24.0))).on_hover_text(tip).clicked()
-}
-
 pub fn palette(ui: &mut Ui, song: &Song, editor: &Editor, out: &mut Vec<PanelAction>) {
+    let t = Tokens::of(ui);
     let c = editor.caret;
     let voice = song.beat(c.beat_ref()).map(|b| &b.voices[c.voice]);
     let d = voice.filter(|v| !v.empty).map(|v| v.duration).unwrap_or(editor.duration);
     let note = song.note(c.beat_ref(), c.voice, c.string);
+    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
 
-    ui.heading("Duration");
+    widgets::section(ui, "Duration");
     ui.horizontal_wrapped(|ui| {
-        for (v, label, key) in [
-            (NoteValue::Whole, "𝅝", "1"),
-            (NoteValue::Half, "𝅗𝅥", "2"),
-            (NoteValue::Quarter, "♩", "4"),
-            (NoteValue::Eighth, "♪", "8"),
-            (NoteValue::Sixteenth, "𝅘𝅥𝅯", "16"),
-            (NoteValue::ThirtySecond, "𝅘𝅥𝅰", "32"),
-            (NoteValue::SixtyFourth, "𝅘𝅥𝅱", "64"),
+        for (v, glyph, name) in [
+            (NoteValue::Whole, "𝅝", "Whole"),
+            (NoteValue::Half, "𝅗𝅥", "Half"),
+            (NoteValue::Quarter, "♩", "Quarter"),
+            (NoteValue::Eighth, "♪", "Eighth"),
+            (NoteValue::Sixteenth, "𝅘𝅥𝅯", "Sixteenth"),
+            (NoteValue::ThirtySecond, "𝅘𝅥𝅰", "32nd"),
+            (NoteValue::SixtyFourth, "𝅘𝅥𝅱", "64th"),
         ] {
-            if tool(ui, label, d.value == v, &format!("1/{key} note  (+/- to change)")) {
+            if widgets::glyph_chip(ui, glyph, fonts::music(17.0), d.value == v, &format!("{name} note  (+ / − to change)")).clicked() {
                 out.push(PanelAction::Duration(Duration { value: v, ..d }));
             }
         }
     });
     ui.horizontal_wrapped(|ui| {
-        if tool(ui, "•", d.dotted, "Dotted (.)") {
+        if widgets::chip(ui, "•", None, d.dotted, true, "Dotted (.)").clicked() {
             out.push(PanelAction::Duration(d.with_dots(!d.dotted, false)));
         }
-        if tool(ui, "••", d.double_dotted, "Double dotted") {
+        if widgets::chip(ui, "••", None, d.double_dotted, true, "Double dotted").clicked() {
             out.push(PanelAction::Duration(d.with_dots(false, !d.double_dotted)));
         }
         for div in [Division::TRIPLET, Division { enters: 5, times: 4 }, Division { enters: 6, times: 4 }, Division { enters: 7, times: 4 }]
         {
             let on = d.division == div;
-            if tool(ui, &format!("{}", div.enters), on, &format!("{}:{} tuplet", div.enters, div.times)) {
+            if widgets::chip(ui, &div.enters.to_string(), None, on, true, &format!("{}:{} tuplet", div.enters, div.times)).clicked() {
                 out.push(PanelAction::Duration(d.with_division(if on { Division::NORMAL } else { div })));
             }
         }
     });
 
-    ui.separator();
-    ui.heading("Voice");
+    widgets::section(ui, "Voice");
     ui.horizontal(|ui| {
         for v in 0..2 {
-            if tool(ui, &format!("{}", v + 1), c.voice == v, "Edit voice (Ctrl+1 / Ctrl+2)") {
+            if widgets::chip(ui, &format!("Voice {}", v + 1), None, c.voice == v, true, "Edit voice (Ctrl+1 / Ctrl+2)").clicked() {
                 out.push(PanelAction::Voice(v));
             }
         }
-        if tool(ui, "+", false, "Insert beat (Insert)") {
+    });
+    ui.horizontal(|ui| {
+        if widgets::icon_chip(ui, Icon::Plus, false, "Insert a rest before the caret (Insert)").clicked() {
             out.push(PanelAction::InsertBeat);
         }
-        if tool(ui, "−", false, "Delete note / beat (Delete)") {
+        if widgets::icon_chip(ui, Icon::Minus, false, "Delete note / beat (Delete)").clicked() {
             out.push(PanelAction::DeleteNote);
         }
     });
 
-    ui.separator();
-    ui.heading("Dynamics");
+    widgets::section(ui, "Dynamics");
     let vel = voice.and_then(|v| v.notes.first()).map(|n| n.velocity);
     ui.horizontal_wrapped(|ui| {
         for (name, v) in velocity::NAMES {
             let on = vel.map(|x| velocity::name(x) == name).unwrap_or(false);
-            if tool(ui, name, on, "Velocity of the notes in this beat") {
+            let font = FontId::new(13.0, egui::FontFamily::Proportional);
+            if widgets::chip(ui, name, Some(font), on, vel.is_some(), "Velocity of the notes in this beat").clicked() {
                 out.push(PanelAction::Velocity(v));
             }
         }
     });
 
-    ui.separator();
-    ui.heading("Effects");
-    ui.add_enabled_ui(note.is_some(), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (t, label, tip) in Toggle::ALL {
-                let on = note.map(|n| t.is_on(n)).unwrap_or(false);
-                if tool(ui, label, on, tip) {
-                    out.push(PanelAction::Toggle(t));
-                }
+    widgets::section(ui, "Effects");
+    ui.horizontal_wrapped(|ui| {
+        for (tg, label, tip) in Toggle::ALL {
+            let on = note.map(|n| tg.is_on(n)).unwrap_or(false);
+            if widgets::chip(ui, label, None, on, note.is_some(), tip).clicked() && note.is_some() {
+                out.push(PanelAction::Toggle(tg));
             }
-        });
+        }
     });
     if note.is_none() {
-        ui.weak("Select a note to apply effects");
+        ui.label(RichText::new("Put the caret on a note to add effects").size(11.5).color(t.text_muted));
     }
 
-    ui.separator();
-    ui.heading("Beat");
+    widgets::section(ui, "Strum");
     let stroke = song.beat(c.beat_ref()).map(|b| b.stroke.direction).unwrap_or_default();
     ui.horizontal(|ui| {
-        if tool(ui, "↑", stroke == StrokeDirection::Up, "Strum up") {
+        if widgets::icon_chip(ui, Icon::StrumUp, stroke == StrokeDirection::Up, "Strum up").clicked() {
             out.push(PanelAction::Stroke(StrokeDirection::Up));
         }
-        if tool(ui, "↓", stroke == StrokeDirection::Down, "Strum down") {
+        if widgets::icon_chip(ui, Icon::StrumDown, stroke == StrokeDirection::Down, "Strum down").clicked() {
             out.push(PanelAction::Stroke(StrokeDirection::Down));
         }
     });
 }
 
-/// Track table (name, mute/solo, volume, pan) plus a measure overview grid.
-pub fn tracks(ui: &mut Ui, song: &Song, selected: usize, caret_measure: usize, playing_measure: Option<usize>, out: &mut Vec<PanelAction>) {
-    let row_h = 22.0;
+/// Column layout of the track list (x offsets from the row's left edge).
+mod col {
+    pub const NAME: f32 = 14.0;
+    pub const INSTRUMENT: f32 = 170.0;
+    pub const MUTE: f32 = 320.0;
+    pub const VOLUME: f32 = 378.0;
+    pub const PAN: f32 = 490.0;
+    pub const MEASURES: f32 = 576.0;
+}
+const ROW_H: f32 = 30.0;
+const CELL: f32 = 10.0;
+
+/// Track list: name, instrument, mute/solo, volume, pan and an overview of
+/// which measures have notes. Returns the hovered overview cell as
+/// (track, measure, its screen rect), for the measure preview.
+pub fn tracks(
+    ui: &mut Ui,
+    song: &Song,
+    selected: usize,
+    caret_measure: usize,
+    playing_measure: Option<usize>,
+    out: &mut Vec<PanelAction>,
+) -> Option<(usize, usize, Rect)> {
+    let t = Tokens::of(ui);
+    let n = song.headers.len();
+    let mut hovered = None;
     egui::ScrollArea::both().id_salt("tracks").auto_shrink([false, false]).show(ui, |ui| {
-        egui::Grid::new("track_grid").striped(true).spacing(vec2(8.0, 2.0)).show(ui, |ui| {
-            ui.strong("#");
-            ui.strong("Track");
-            ui.strong("M");
-            ui.strong("S");
-            ui.strong("Volume");
-            ui.strong("Pan");
-            ui.strong("Instrument");
-            ui.strong("Measures");
-            ui.end_row();
-            for (ti, t) in song.tracks.iter().enumerate() {
-                let ch = song.channel(t.channel_id);
-                ui.label(format!("{}", ti + 1));
-                let name = RichText::new(&t.name).color(Color32::from_rgb(t.color.r, t.color.g, t.color.b).gamma_multiply(0.9));
-                let r = ui.selectable_label(ti == selected, name);
-                if r.clicked() {
-                    out.push(PanelAction::SelectTrack(ti));
-                }
-                if r.double_clicked() {
-                    out.push(PanelAction::TrackProperties(ti));
-                }
-                let mut mute = t.mute;
-                if ui.checkbox(&mut mute, "").on_hover_text("Mute").changed() {
-                    out.push(PanelAction::TrackMute(ti, mute));
-                }
-                let mut solo = t.solo;
-                if ui.checkbox(&mut solo, "").on_hover_text("Solo").changed() {
-                    out.push(PanelAction::TrackSolo(ti, solo));
-                }
-                if let Some(ch) = ch {
-                    let mut vol = ch.volume as f32;
-                    if ui.add(egui::Slider::new(&mut vol, 0.0..=127.0).show_value(false)).changed() {
-                        out.push(PanelAction::ChannelVolume(ch.id, vol as u8));
-                    }
-                    let mut pan = ch.balance as f32;
-                    if ui.add(egui::Slider::new(&mut pan, 0.0..=127.0).show_value(false)).double_clicked() {
-                        out.push(PanelAction::ChannelBalance(ch.id, 64));
-                    } else if (pan - ch.balance as f32).abs() > 0.5 {
-                        out.push(PanelAction::ChannelBalance(ch.id, pan as u8));
-                    }
-                    ui.label(if ch.is_percussion() { "Drum kit" } else { tg_model::gm::instrument_name(ch.program) });
-                } else {
-                    ui.label("");
-                    ui.label("");
-                    ui.label("?");
-                }
-                // measure overview: filled cells have notes
-                let n = song.headers.len();
-                let cell = 9.0;
-                let (resp, painter) = ui.allocate_painter(vec2(n as f32 * cell, row_h - 6.0), Sense::click());
-                let col = Color32::from_rgb(t.color.r, t.color.g, t.color.b);
-                // only the cells inside the visible clip rect are painted
-                let clip = painter.clip_rect();
-                let first = (((clip.min.x - resp.rect.min.x) / cell).floor().max(0.0)) as usize;
-                let last = (((clip.max.x - resp.rect.min.x) / cell).ceil().max(0.0) as usize).min(n);
-                for (mi, m) in t.measures.iter().enumerate().take(last).skip(first) {
-                    let r = egui::Rect::from_min_size(resp.rect.min + vec2(mi as f32 * cell, 0.0), vec2(cell - 1.0, row_h - 6.0));
-                    let has = m.beats.iter().any(|b| b.notes().next().is_some());
-                    let fill = if has { col.gamma_multiply(0.85) } else { ui.visuals().faint_bg_color };
-                    painter.rect_filled(r, 1.0, fill);
-                    if Some(mi) == playing_measure {
-                        painter.rect_stroke(r, 1.0, Stroke::new(2.0, Color32::from_rgb(30, 110, 230)), egui::StrokeKind::Inside);
-                    } else if ti == selected && mi == caret_measure {
-                        painter.rect_stroke(r, 1.0, Stroke::new(1.5, ui.visuals().strong_text_color()), egui::StrokeKind::Inside);
-                    }
-                }
-                if let Some(p) = resp.interact_pointer_pos()
-                    && resp.clicked()
-                {
-                    let mi = ((p.x - resp.rect.min.x) / cell) as usize;
-                    out.push(PanelAction::SelectTrack(ti));
-                    out.push(PanelAction::SelectMeasure(mi.min(n.saturating_sub(1))));
-                }
-                ui.end_row();
-            }
-        });
-        if ui.button("➕ Add track").clicked() {
-            out.push(PanelAction::AddTrack);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let width = ui.available_width().max(col::MEASURES + n as f32 * CELL + 8.0);
+        // header
+        let (hr, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
+        let head = |x: f32, s: &str| {
+            ui.painter().text(pos2(hr.min.x + x, hr.center().y), Align2::LEFT_CENTER, s, FontId::proportional(10.5), t.text_muted)
+        };
+        head(col::NAME, "TRACK");
+        head(col::INSTRUMENT, "INSTRUMENT");
+        head(col::VOLUME, "VOLUME");
+        head(col::PAN, "PAN");
+        head(col::MEASURES, "MEASURES");
+
+        for (ti, track) in song.tracks.iter().enumerate() {
+            hovered = hovered.or(track_row(ui, song, ti, track, ti == selected, width, caret_measure, playing_measure, out));
         }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            if widgets::icon_button(ui, Icon::Plus, "Add a track").clicked() {
+                out.push(PanelAction::AddTrack);
+            }
+            ui.label(RichText::new("Add track").color(t.text_muted));
+        });
     });
+    hovered
 }
 
-/// Fretboard: shows the caret beat (or sounding notes while playing) and
-/// lets you click a fret to enter a note.
-pub fn fretboard(ui: &mut Ui, track: &Track, current: &[(u8, u8)], sounding: &[(u8, u8)], caret_string: u8, out: &mut Vec<PanelAction>) {
+/// One row of the track list; returns the hovered overview cell, if any.
+#[allow(clippy::too_many_arguments)]
+fn track_row(
+    ui: &mut Ui,
+    song: &Song,
+    ti: usize,
+    track: &Track,
+    selected: bool,
+    width: f32,
+    caret_measure: usize,
+    playing_measure: Option<usize>,
+    out: &mut Vec<PanelAction>,
+) -> Option<(usize, usize, Rect)> {
+    let t = Tokens::of(ui);
+    let color = Color32::from_rgb(track.color.r, track.color.g, track.color.b);
+    let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    if !ui.is_rect_visible(row) {
+        return None;
+    }
+    let p = ui.painter().clone();
+    if selected {
+        p.rect_filled(row, 6.0, t.control);
+    } else if resp.hovered() {
+        p.rect_filled(row, 6.0, t.control.gamma_multiply(0.5));
+    }
+    p.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 7.0), vec2(3.0, ROW_H - 14.0)), 1.5, color);
+    if resp.clicked() {
+        out.push(PanelAction::SelectTrack(ti));
+    }
+    if resp.double_clicked() {
+        out.push(PanelAction::TrackProperties(ti));
+    }
+    let x = |dx: f32| row.min.x + dx;
+    let cy = row.center().y;
+    let name_rect = Rect::from_min_max(pos2(x(col::NAME), row.min.y), pos2(x(col::INSTRUMENT - 10.0), row.max.y));
+    let name_color = if selected { t.text } else { t.text.gamma_multiply(0.85) };
+    p.with_clip_rect(name_rect).text(pos2(name_rect.min.x, cy), Align2::LEFT_CENTER, &track.name, FontId::proportional(13.5), name_color);
+    let ch = song.channel(track.channel_id);
+    let instrument = match ch {
+        Some(c) if c.is_percussion() => "Drum kit",
+        Some(c) => tg_model::gm::instrument_name(c.program),
+        None => "",
+    };
+    let inst_rect = Rect::from_min_max(pos2(x(col::INSTRUMENT), row.min.y), pos2(x(col::MUTE - 10.0), row.max.y));
+    p.with_clip_rect(inst_rect).text(pos2(inst_rect.min.x, cy), Align2::LEFT_CENTER, instrument, FontId::proportional(12.0), t.text_muted);
+
+    let cell = |dx0: f32, dx1: f32| {
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(x(dx0), row.min.y), pos2(x(dx1), row.max.y)))
+            .layout(Layout::left_to_right(Align::Center))
+    };
+    ui.scope_builder(cell(col::MUTE, col::VOLUME - 8.0), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if widgets::pill(ui, "M", track.mute, Color32::from_rgb(0xD9, 0x9A, 0x22), "Mute").clicked() {
+            out.push(PanelAction::TrackMute(ti, !track.mute));
+        }
+        if widgets::pill(ui, "S", track.solo, t.accent, "Solo").clicked() {
+            out.push(PanelAction::TrackSolo(ti, !track.solo));
+        }
+    });
+    if let Some(ch) = ch {
+        ui.scope_builder(cell(col::VOLUME, col::PAN - 10.0), |ui| {
+            widgets::compact_slider_style(ui, col::PAN - col::VOLUME - 14.0);
+            let mut vol = ch.volume as f32;
+            if ui.add(egui::Slider::new(&mut vol, 0.0..=127.0).show_value(false)).on_hover_text(format!("Volume {}", ch.volume)).changed() {
+                out.push(PanelAction::ChannelVolume(ch.id, vol as u8));
+            }
+        });
+        ui.scope_builder(cell(col::PAN, col::MEASURES - 12.0), |ui| {
+            widgets::compact_slider_style(ui, col::MEASURES - col::PAN - 18.0);
+            let mut pan = ch.balance as f32;
+            let r = ui.add(egui::Slider::new(&mut pan, 0.0..=127.0).show_value(false).trailing_fill(false));
+            let r = r.on_hover_text("Pan (double-click to centre)");
+            if r.double_clicked() {
+                out.push(PanelAction::ChannelBalance(ch.id, 64));
+            } else if r.changed() {
+                out.push(PanelAction::ChannelBalance(ch.id, pan as u8));
+            }
+        });
+    }
+
+    // measure overview: filled cells have notes; only visible cells are painted
+    let n = song.headers.len();
+    let ov = Rect::from_min_size(pos2(x(col::MEASURES), cy - 7.0), vec2(n as f32 * CELL, 14.0));
+    let ov_resp = ui.interact(ov, ui.scope_id().with(("overview", ti)), Sense::click());
+    let clip = p.clip_rect();
+    let first = (((clip.min.x - ov.min.x) / CELL).floor().max(0.0)) as usize;
+    let last = (((clip.max.x - ov.min.x) / CELL).ceil().max(0.0) as usize).min(n);
+    for (mi, m) in track.measures.iter().enumerate().take(last).skip(first) {
+        let r = Rect::from_min_size(ov.min + vec2(mi as f32 * CELL, 0.0), vec2(CELL - 2.0, 14.0));
+        let has = m.beats.iter().any(|b| b.notes().next().is_some());
+        let fill = if has { color.gamma_multiply(0.8) } else { t.control_hover.gamma_multiply(0.7) };
+        p.rect_filled(r, 2.0, fill);
+        if Some(mi) == playing_measure {
+            p.rect_stroke(r.expand(1.0), 3.0, Stroke::new(2.0, t.play), egui::StrokeKind::Inside);
+        } else if selected && mi == caret_measure {
+            p.rect_stroke(r.expand(1.0), 3.0, Stroke::new(1.5, t.text), egui::StrokeKind::Inside);
+        }
+    }
+    let cell_at = |x: f32| (((x - ov.min.x) / CELL) as usize).min(n.saturating_sub(1));
+    if let Some(pp) = ov_resp.interact_pointer_pos()
+        && ov_resp.clicked()
+    {
+        out.push(PanelAction::SelectTrack(ti));
+        out.push(PanelAction::SelectMeasure(cell_at(pp.x)));
+    }
+    // the hovered cell (the app shows a preview of it after a short rest)
+    let hp = ov_resp.hover_pos()?;
+    let mi = cell_at(hp.x);
+    let r = Rect::from_min_size(ov.min + vec2(mi as f32 * CELL, 0.0), vec2(CELL - 2.0, 14.0));
+    p.rect_stroke(r.expand(1.5), 3.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+    Some((ti, mi, r))
+}
+
+/// What the fretboard marks, as (string, fret) positions.
+pub struct FretMarks<'a> {
+    /// Every position of the current measure, with how often it is played (dimmed).
+    pub measure: &'a [((u8, u8), u16)],
+    /// Lit on top: the caret's beat when stopped, the sounding notes when playing.
+    pub lit: &'a [(u8, u8)],
+    /// Lit marks use the playback colour (else the accent).
+    pub playing: bool,
+}
+
+/// Fretboard: the measure's notes dimmed, the caret beat (or the sounding
+/// notes while playing) lit; click a fret to enter a note.
+pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8, out: &mut Vec<PanelAction>) {
+    let t = Tokens::of(ui);
     let strings = track.strings.len().max(1);
-    let frets = 24usize.min(track.max_fret as usize);
+    let frets = 24usize.min(track.max_fret as usize).max(1);
     let h = ui.available_height().max(strings as f32 * 12.0);
     let w = ui.available_width();
     let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::click());
     let r = resp.rect;
-    let dark = ui.visuals().dark_mode;
-    painter.rect_filled(r, 4.0, if dark { Color32::from_rgb(52, 38, 28) } else { Color32::from_rgb(222, 196, 160) });
-    let nut_x = r.min.x + 34.0;
-    let fw = (r.width() - 44.0) / frets as f32;
-    let sy = |s: usize| r.min.y + 9.0 + s as f32 * ((h - 18.0) / (strings.max(2) - 1) as f32);
+    let board_fill = if t.dark { Color32::from_rgb(0x22, 0x23, 0x28) } else { Color32::from_rgb(0xE6, 0xE4, 0xE0) };
+    let label_w = 28.0;
+    let board = Rect::from_min_max(pos2(r.min.x + label_w, r.min.y), r.max);
+    painter.rect_filled(board, 8.0, board_fill);
+    let nut_x = board.min.x + 22.0;
+    let fw = (board.width() - 30.0) / frets as f32;
+    let top = board.min.y + 9.0;
+    let span = board.height() - 18.0;
+    let sy = |s: usize| top + s as f32 * (span / (strings.max(2) - 1) as f32);
     let fret_x = |f: usize| nut_x + f as f32 * fw;
-    // inlays
+    let inlay = if t.dark { Color32::from_white_alpha(28) } else { Color32::from_black_alpha(30) };
     for f in [3, 5, 7, 9, 15, 17, 19, 21] {
         if f <= frets {
-            painter.circle_filled(egui::pos2(fret_x(f) - fw / 2.0, r.center().y), 3.5, Color32::from_black_alpha(60));
+            painter.circle_filled(pos2(fret_x(f) - fw / 2.0, board.center().y), 4.0, inlay);
         }
     }
     for f in [12, 24] {
         if f <= frets {
-            for d in [-1.0, 1.0] {
-                painter.circle_filled(egui::pos2(fret_x(f) - fw / 2.0, r.center().y + d * h * 0.18), 3.5, Color32::from_black_alpha(60));
+            for dy in [-1.0, 1.0] {
+                painter.circle_filled(pos2(fret_x(f) - fw / 2.0, board.center().y + dy * span * 0.25), 4.0, inlay);
             }
         }
     }
-    painter.line_segment([egui::pos2(nut_x, r.min.y + 4.0), egui::pos2(nut_x, r.max.y - 4.0)], Stroke::new(4.0, Color32::from_gray(235)));
+    let fret_color = if t.dark { Color32::from_gray(78) } else { Color32::from_gray(185) };
+    painter.line_segment([pos2(nut_x, board.min.y + 5.0), pos2(nut_x, board.max.y - 5.0)], Stroke::new(3.0, t.text_muted));
     for f in 1..=frets {
-        painter.line_segment(
-            [egui::pos2(fret_x(f), r.min.y + 4.0), egui::pos2(fret_x(f), r.max.y - 4.0)],
-            Stroke::new(1.5, Color32::from_gray(170)),
-        );
+        painter.line_segment([pos2(fret_x(f), board.min.y + 5.0), pos2(fret_x(f), board.max.y - 5.0)], Stroke::new(1.0, fret_color));
     }
     for s in 0..strings {
-        let thick = 0.8 + s as f32 * 0.25;
         let y = sy(s);
-        let c = if s as u8 + 1 == caret_string { Color32::from_rgb(255, 230, 150) } else { Color32::from_gray(210) };
-        painter.line_segment([egui::pos2(nut_x, y), egui::pos2(r.max.x - 6.0, y)], Stroke::new(thick, c));
+        let caret = s as u8 + 1 == caret_string;
+        let thick = 0.8 + s as f32 * 0.22;
+        let base = if t.dark { Color32::from_gray(150) } else { Color32::from_gray(120) };
+        painter.line_segment([pos2(nut_x - 14.0, y), pos2(board.max.x - 6.0, y)], Stroke::new(thick, if caret { t.accent } else { base }));
         let name = tg_model::gm::pitch_class(track.strings[s].value as i32);
         painter.text(
-            egui::pos2(r.min.x + 14.0, y),
-            egui::Align2::CENTER_CENTER,
+            pos2(r.min.x + label_w / 2.0, y),
+            Align2::CENTER_CENTER,
             name,
-            egui::FontId::proportional(11.0),
-            Color32::from_gray(40),
+            FontId::proportional(11.0),
+            if caret { t.accent } else { t.text_muted },
         );
     }
-    let dot = |s: u8, f: u8, color: Color32| {
+    let on_board = |s: u8, f: u8| s >= 1 && (s as usize) <= strings && (f as usize) <= frets;
+    let center = |s: u8, f: u8| {
         let y = sy(s as usize - 1);
-        let x = if f == 0 { nut_x - 10.0 } else { fret_x(f as usize) - fw / 2.0 };
-        painter.circle_filled(egui::pos2(x, y), 6.5, color);
-        painter.text(egui::pos2(x, y), egui::Align2::CENTER_CENTER, f.to_string(), egui::FontId::proportional(9.0), Color32::WHITE);
+        let x = if f == 0 { nut_x - 9.0 } else { fret_x(f as usize) - fw / 2.0 };
+        pos2(x, y)
     };
-    for &(s, f) in current {
-        if (s as usize) <= strings && (f as usize) <= frets {
-            dot(s, f, Color32::from_rgb(200, 40, 40));
+    // the whole measure, dimmed (a position played several times is drawn once)
+    let (dim_fill, dim_text) =
+        if t.dark { (Color32::from_gray(70), Color32::from_gray(200)) } else { (Color32::from_gray(190), Color32::from_gray(60)) };
+    for &((s, f), count) in marks.measure {
+        if on_board(s, f) {
+            let c = center(s, f);
+            painter.circle_filled(c, 7.0, dim_fill);
+            painter.text(c, Align2::CENTER_CENTER, f.to_string(), FontId::proportional(9.0), dim_text);
+            if count > 1 {
+                painter.text(c + vec2(7.5, -6.5), Align2::LEFT_CENTER, format!("×{count}"), FontId::proportional(8.0), t.text_muted);
+            }
         }
     }
-    for &(s, f) in sounding {
-        if (s as usize) <= strings && (f as usize) <= frets {
-            dot(s, f, Color32::from_rgb(30, 110, 230));
+    // lit on top: a ring around the bright dot so it stands out from the dimmed ones
+    let lit_color = if marks.playing { t.play } else { t.accent };
+    for &(s, f) in marks.lit {
+        if on_board(s, f) {
+            let c = center(s, f);
+            painter.circle_filled(c, 8.5, lit_color);
+            painter.circle_stroke(c, 10.5, Stroke::new(1.5, lit_color.gamma_multiply(0.5)));
+            painter.text(c, Align2::CENTER_CENTER, f.to_string(), FontId::proportional(9.5), Color32::WHITE);
         }
     }
     if let Some(p) = resp.interact_pointer_pos()

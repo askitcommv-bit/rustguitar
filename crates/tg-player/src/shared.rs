@@ -19,6 +19,8 @@ pub struct Shared {
     counting_in: AtomicBool,
     /// Incremented each time playback reaches the end.
     pub finished: AtomicU32,
+    /// Incremented each time a loop wraps back to its start (one pass done).
+    pub loop_passes: AtomicU32,
     /// Backend is able to make sound (e.g. SoundFont loaded).
     pub ready: AtomicBool,
 }
@@ -40,6 +42,7 @@ impl Shared {
             playing: AtomicBool::new(false),
             counting_in: AtomicBool::new(false),
             finished: AtomicU32::new(0),
+            loop_passes: AtomicU32::new(0),
             ready: AtomicBool::new(false),
         }
     }

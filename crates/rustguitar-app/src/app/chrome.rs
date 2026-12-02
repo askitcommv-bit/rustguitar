@@ -1,0 +1,219 @@
+//! The window chrome: one slim top bar (menus · transport · view toggles)
+//! and a quiet status bar. Panels and the score live in `app.rs`.
+
+use super::{App, clock};
+use crate::ui_kit::{Icon, Tokens, icons, widgets};
+use egui::{Align, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
+use tg_player::Status;
+
+pub(super) const TOP_BAR_HEIGHT: f32 = 46.0;
+pub(super) const STATUS_BAR_HEIGHT: f32 = 26.0;
+
+/// Fixed parts of the top bar that are not measured (logical points).
+const BRAND_W: f32 = 32.0;
+const UNDO_W: f32 = 72.0;
+const MENU_BUTTON_W: f32 = 30.0;
+const GAP: f32 = 16.0;
+
+/// Layout memory of the top bar: widths measured last frame decide this
+/// frame's arrangement (0 = not measured yet).
+#[derive(Default)]
+pub(super) struct ChromeState {
+    menus_w: f32,
+    /// Transport as last drawn, to centre it.
+    transport_w: f32,
+    /// Transport with every control, to decide when to drop some.
+    transport_full_w: f32,
+    right_w: f32,
+}
+
+impl App {
+    /// Menus · undo/redo on the left, transport centred, view toggles on the
+    /// right. When the window gets narrow the menus fold into ☰ first, then
+    /// the transport drops its tempo readout and speed slider.
+    pub(super) fn top_bar(&mut self, ui: &mut Ui) {
+        let full = ui.available_rect_before_wrap();
+        let row = |r: Rect, layout: Layout| UiBuilder::new().max_rect(r).layout(layout);
+        let est = |measured: f32, guess: f32| if measured > 0.0 { measured } else { guess };
+        let fixed = BRAND_W + UNDO_W + est(self.chrome.right_w, 230.0) + 2.0 * GAP;
+        let transport_full = est(self.chrome.transport_full_w, 600.0);
+        let inline_menus = fixed + est(self.chrome.menus_w, 520.0) + transport_full <= full.width();
+        let compact = !inline_menus && fixed + MENU_BUTTON_W + transport_full > full.width();
+
+        // left: brand, menus, undo/redo
+        let left = ui
+            .scope_builder(row(full, Layout::left_to_right(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().button_padding = vec2(9.0, 4.0);
+                // menu titles are plain text until hovered or open
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                let t = Tokens::of(ui);
+                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                icons::paint(ui.painter(), r.shrink(3.0), Icon::Pick, t.accent);
+                ui.add_space(4.0);
+                if inline_menus {
+                    let x0 = ui.cursor().min.x;
+                    self.menus(ui);
+                    self.chrome.menus_w = ui.cursor().min.x - x0;
+                } else {
+                    let r = widgets::icon_button(ui, Icon::Menu, "Menu");
+                    egui::Popup::menu(&r).show(|ui| self.menus(ui));
+                }
+                widgets::divider(ui);
+                if widgets::icon_button_enabled(ui, self.doc.can_undo(), Icon::Undo, "Undo (Ctrl+Z)").clicked() {
+                    self.doc.undo();
+                    self.after_edit();
+                }
+                if widgets::icon_button_enabled(ui, self.doc.can_redo(), Icon::Redo, "Redo (Ctrl+Y)").clicked() {
+                    self.doc.redo();
+                    self.after_edit();
+                }
+            })
+            .response
+            .rect;
+
+        // right: view toggles (laid out right to left)
+        let right = ui
+            .scope_builder(row(full, Layout::right_to_left(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                self.view_toggles(ui);
+            })
+            .response
+            .rect;
+        self.chrome.right_w = right.width();
+
+        // centre: transport, centred on the window when there is room
+        let w = self.chrome.transport_w.max(1.0);
+        let min_x = left.max.x + GAP;
+        let max_x = (right.min.x - GAP - w).max(min_x);
+        let x = (full.center().x - w / 2.0).clamp(min_x, max_x);
+        let center = Rect::from_min_max(pos2(x, full.min.y), pos2(right.min.x.max(x), full.max.y));
+        let used = ui.scope_builder(row(center, Layout::left_to_right(Align::Center)), |ui| self.transport(ui, compact)).response.rect;
+        self.chrome.transport_w = used.width();
+        if !compact {
+            self.chrome.transport_full_w = used.width();
+        }
+        ui.allocate_rect(full, Sense::hover());
+    }
+
+    fn transport(&mut self, ui: &mut Ui, compact: bool) {
+        let t = Tokens::of(ui);
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if widgets::icon_button(ui, Icon::ToStart, "Back to the start").clicked() {
+            self.editor.goto(&self.doc.song, self.editor.caret.track, 0, 0);
+            if self.playback.is_playing() {
+                let rev = self.doc.revision;
+                self.playback.play_from(&self.doc.song, rev, 0, 0);
+            }
+        }
+        if widgets::icon_button(ui, Icon::PrevBar, "Previous measure (Ctrl+←)").clicked() {
+            let song = self.doc.song.clone();
+            self.editor.move_measure(&song, -1);
+        }
+        ui.add_space(2.0);
+        let playing = self.playback.is_playing() || self.playback.player.is_counting_in();
+        if widgets::play_button(ui, playing, "Play / pause (Space)").clicked() {
+            self.toggle_play();
+        }
+        ui.add_space(2.0);
+        if widgets::icon_button(ui, Icon::Stop, "Stop (Esc)").clicked() {
+            self.stop();
+        }
+        if widgets::icon_button(ui, Icon::NextBar, "Next measure (Ctrl+→)").clicked() {
+            let song = self.doc.song.clone();
+            self.editor.move_measure(&song, 1);
+        }
+        ui.add_space(8.0);
+        widgets::readout(ui, &format!("{} / {}", clock(self.playback.elapsed()), clock(self.playback.length())), 128.0);
+        ui.add_space(6.0);
+        if !compact {
+            let m = self.playback.score_position(&self.doc.song).map(|(m, _)| m).unwrap_or(self.editor.caret.measure);
+            let bpm = self.doc.song.headers.get(m).map(|h| h.tempo.quarter_bpm()).unwrap_or(120.0) * self.playback.player.speed();
+            ui.label(RichText::new(format!("♩ {bpm:.0}")).color(t.text_muted)).on_hover_text("Tempo at the playing measure");
+            ui.add_space(6.0);
+        }
+        let mut met = self.playback.metronome;
+        if widgets::icon_toggle(ui, &mut met, Icon::Metronome, "Metronome (Ctrl+M)").changed() {
+            self.playback.set_metronome(met);
+        }
+        widgets::icon_toggle(ui, &mut self.playback.count_in, Icon::CountIn, "Count-in before playing");
+        self.loop_controls(ui, compact);
+    }
+
+    /// Right side of the top bar. Called in a right-to-left layout, so the
+    /// first item added is the rightmost.
+    fn view_toggles(&mut self, ui: &mut Ui) {
+        self.services.top_bar(ui);
+        widgets::divider(ui);
+        let mut dark = self.settings.dark;
+        let (icon, tip) = if dark { (Icon::Sun, "Light mode") } else { (Icon::Moon, "Dark mode") };
+        if widgets::icon_button(ui, icon, tip).clicked() {
+            dark = !dark;
+            self.settings.dark = dark;
+            crate::ui_kit::set_dark(ui.ctx(), dark);
+        }
+        widgets::divider(ui);
+        widgets::icon_toggle(ui, &mut self.settings.show_fretboard, Icon::Fretboard, "Fretboard");
+        widgets::icon_toggle(ui, &mut self.settings.show_inspector, Icon::Sidebar, "Edit panel");
+        widgets::divider(ui);
+        widgets::icon_toggle(ui, &mut self.score.multi_track, Icon::Tracks, "All tracks (multi-track view)");
+        widgets::icon_toggle(ui, &mut self.score.show_tab, Icon::Tab, "Tablature");
+        widgets::icon_toggle(ui, &mut self.score.show_notation, Icon::Notation, "Standard notation");
+    }
+
+    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        let muted = |s: String| RichText::new(s).size(12.0).color(t.text_muted);
+        ui.horizontal_centered(|ui| {
+            let c = self.editor.caret;
+            let song = &self.doc.song;
+            let track = &song.tracks[c.track];
+            let mut s = format!(
+                "{} · Bar {} / {} · Beat {} · String {} · Voice {}",
+                track.name,
+                c.measure + 1,
+                song.headers.len(),
+                c.beat + 1,
+                c.string,
+                c.voice + 1
+            );
+            if let Some(n) = song.note(c.beat_ref(), c.voice, c.string) {
+                let name = if song.track_is_percussion(c.track) {
+                    tg_model::gm::drum_name(n.fret).to_string()
+                } else {
+                    tg_model::gm::note_name(track.note_pitch(n))
+                };
+                s.push_str(&format!(" · {name}"));
+            }
+            if let Some(span) = self.editor.span(song) {
+                let what = match span {
+                    tg_model::Span::Measures { first, last } => format!("{} measures selected", last - first + 1),
+                    tg_model::Span::Beats { .. } => "beats selected".to_string(),
+                };
+                s.push_str(&format!("   ·   {what}"));
+            }
+            ui.label(muted(s.to_string()));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.services.footer(ui);
+                ui.separator();
+                ui.label(muted(format!("UI {:.1} ms", self.ui_ms)))
+                    .on_hover_text(format!("Average UI frame time; last sequence build {:.1} ms", self.playback.last_build_ms));
+                match self.playback.status() {
+                    Status::Loading(s) => {
+                        ui.label(muted(s.to_string()));
+                        ui.add(egui::Spinner::new().size(12.0));
+                    }
+                    Status::Ready(s) => {
+                        ui.label(muted(s.to_string()));
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        icons::paint(ui.painter(), r, Icon::Speaker, t.text_muted);
+                    }
+                    Status::Error(s) => {
+                        ui.label(RichText::new(s).size(12.0).color(t.danger));
+                    }
+                }
+            });
+        });
+    }
+}

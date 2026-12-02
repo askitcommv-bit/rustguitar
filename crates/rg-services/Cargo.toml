@@ -1,0 +1,16 @@
+[package]
+name = "rg-services"
+description = "RustGuitar's online services without any GUI: the GitHub Releases updater and the askit.fun support wall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log.workspace = true
+
+# HTTPS goes through the operating system (WinHTTP: system proxy, certificate store and TLS),
+# so no HTTP or TLS crate is compiled in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }

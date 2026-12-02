@@ -1,12 +1,22 @@
-//! Top-level application: menus, toolbar, keyboard, files and panels.
+//! Top-level application: files, keyboard, panels and the frame layout.
+//! The window chrome (top bar, status bar) is in `app/chrome.rs`, the menu
+//! contents in `app/menus.rs`.
+
+mod chrome;
+mod menus;
+mod practice;
 
 use crate::dialogs::{self, Dialog, DialogResult};
 use crate::document::Document;
 use crate::editor::{Editor, Toggle};
+use crate::notifications::Notifications;
 use crate::panels::{self, PanelAction};
 use crate::playback::Playback;
 use crate::score_view::{ScoreAction, ScoreFrame, ScoreView};
+use crate::services::Services;
 use crate::settings::Settings;
+use crate::soundfont_window::{self, SoundFontWindow};
+use crate::ui_kit::{self, Tokens};
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
 use std::path::{Path, PathBuf};
 use tg_model::*;
@@ -28,7 +38,14 @@ pub struct App {
     dialog: Option<Dialog>,
     confirm: Option<AfterDiscard>,
     allow_close: bool,
-    message: Option<(String, bool)>,
+    notes: Notifications,
+    /// Updates and support (`services/`).
+    services: Services,
+    /// Player → Get SoundFonts… (`soundfont_window/`).
+    soundfonts: SoundFontWindow,
+    chrome: chrome::ChromeState,
+    /// Notes of the measure shown on the fretboard (cached per edit).
+    fret_measure: crate::fret_notes::MeasureNotes,
     last_title: String,
     /// Smoothed CPU time of one UI pass (shown in the status bar).
     ui_ms: f32,
@@ -43,12 +60,14 @@ impl App {
         if settings.soundfont.as_ref().is_none_or(|p| !p.exists()) {
             settings.soundfont = Settings::find_soundfont();
         }
-        cc.egui_ctx.set_visuals(if settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        ui_kit::install(&cc.egui_ctx);
+        ui_kit::set_dark(&cc.egui_ctx, settings.dark);
 
         let mut score = ScoreView::new(music_font);
         score.zoom = settings.zoom;
         score.show_notation = settings.show_notation;
         score.show_tab = settings.show_tab;
+        score.multi_track = settings.multi_track;
         score.follow = settings.follow;
 
         // Show the window first; the audio device and SoundFont come up
@@ -68,7 +87,17 @@ impl App {
             dialog: None,
             confirm: None,
             allow_close: false,
-            message: None,
+            notes: Notifications::default(),
+            services: Services::new(&cc.egui_ctx),
+            soundfonts: SoundFontWindow::new(
+                Settings::user_soundfont_dir(),
+                Settings::soundfont_dirs(),
+                Settings::downloads_dir(),
+                crate::product::user_agent(),
+                &cc.egui_ctx,
+            ),
+            chrome: chrome::ChromeState::default(),
+            fret_measure: Default::default(),
             last_title: String::new(),
             ui_ms: 0.0,
         };
@@ -78,12 +107,37 @@ impl App {
         app
     }
 
+    /// Info goes to a toast; an error opens a modal with a generic title
+    /// (prefer `fail` when there is a clear title).
     fn notify(&mut self, text: impl Into<String>, error: bool) {
-        let text = text.into();
         if error {
-            log::error!("{text}");
+            self.notes.error("Something went wrong", text);
+        } else {
+            self.notes.info(text);
         }
-        self.message = Some((text, error));
+    }
+
+    /// Results of the SoundFont window: switch the synth, pause for a preview, messages.
+    fn apply_soundfont_actions(&mut self, actions: Vec<soundfont_window::Action>) {
+        for a in actions {
+            match a {
+                soundfont_window::Action::Use(path) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.settings.soundfont = Some(path);
+                    self.settings.midi_port = None;
+                    self.reopen_output();
+                    self.notes.info(format!("Now playing with {name}"));
+                }
+                soundfont_window::Action::StopPlayback => self.playback.pause(),
+                soundfont_window::Action::Info(text) => self.notes.info(text),
+                soundfont_window::Action::Error { title, detail } => self.notes.error(title, detail),
+            }
+        }
+    }
+
+    /// Show an error the user must acknowledge.
+    fn fail(&mut self, title: &str, detail: impl Into<String>) {
+        self.notes.error(title, detail);
     }
 
     // ---------------------------------------------------------------- files
@@ -112,7 +166,7 @@ impl App {
                 self.settings.add_recent(path);
                 self.notify(summary, false);
             }
-            Err(e) => self.notify(format!("Could not open {}: {e}", path.display()), true),
+            Err(e) => self.fail("Couldn't open the file", format!("{}\n\n{e}", path.display())),
         }
     }
 
@@ -160,7 +214,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.notify(format!("Could not save: {e}"), true);
+                self.fail("Couldn't save", format!("{}\n\n{e}", path.display()));
                 false
             }
         }
@@ -172,7 +226,7 @@ impl App {
         if let Some(p) = rfd::FileDialog::new().add_filter(name, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() {
             match tg_io::save(&self.doc.song, &p) {
                 Ok(()) => self.notify(format!("Exported {}", p.display()), false),
-                Err(e) => self.notify(format!("Export failed: {e}"), true),
+                Err(e) => self.fail("Export failed", format!("{}\n\n{e}", p.display())),
             }
         }
     }
@@ -191,6 +245,53 @@ impl App {
             AfterDiscard::Open(Some(p)) => self.open_path(&p),
             AfterDiscard::Open(None) => self.open_dialog(),
             AfterDiscard::Quit => self.allow_close = true,
+        }
+    }
+
+    /// The "save your changes?" modal shown before `then` would discard edits.
+    fn confirm_discard(&mut self, ctx: &egui::Context, then: AfterDiscard, t: Tokens) {
+        enum Choice {
+            Save,
+            Discard,
+            Cancel,
+        }
+        let mut choice = None;
+        let name = self.doc.title().trim_end_matches(" *").to_string();
+        let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new("Save your changes?").size(16.0).strong().color(t.text));
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("“{name}” has changes that aren't saved yet.")).color(t.text_muted));
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = vec2(84.0, 28.0);
+                let save = egui::Button::new(RichText::new("Save").color(egui::Color32::WHITE)).fill(t.accent).min_size(size);
+                if ui.add(save).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    choice = Some(Choice::Save);
+                }
+                if ui.add(egui::Button::new("Don't save").min_size(size)).clicked() {
+                    choice = Some(Choice::Discard);
+                }
+                if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+        match choice {
+            None => self.confirm = Some(then),
+            Some(Choice::Cancel) => {}
+            Some(Choice::Save) => {
+                if self.save(false) {
+                    self.after_discard(then);
+                }
+            }
+            Some(Choice::Discard) => {
+                self.doc.dirty = false;
+                self.after_discard(then);
+            }
         }
     }
 
@@ -214,7 +315,30 @@ impl App {
     // -------------------------------------------------------------- editing
 
     fn after_edit(&mut self) {
+        self.editor.selection = None;
         self.editor.caret.clamp(&self.doc.song);
+    }
+
+    // ------------------------------------------------------------ clipboard
+
+    /// The clip itself stays in the editor; the system clipboard gets a
+    /// short description, which also makes the platform deliver Ctrl+V to
+    /// us as a paste event.
+    fn copy(&mut self, ctx: &egui::Context, cut: bool) {
+        let ok = if cut { self.editor.cut(&mut self.doc) } else { self.editor.copy(&self.doc.song) };
+        match self.editor.clipboard_summary().filter(|_| ok) {
+            Some(s) => {
+                ctx.copy_text(format!("RustGuitar: {s}"));
+                self.notify(format!("{} {s}", if cut { "Cut" } else { "Copied" }), false);
+            }
+            None => self.notify("Select beats (Shift+arrows) or measures (Ctrl+Shift+arrows) first", false),
+        }
+    }
+
+    fn paste(&mut self) {
+        if !self.editor.paste(&mut self.doc) {
+            self.notify("Nothing to paste", false);
+        }
     }
 
     fn preview(&mut self, e: Option<crate::editor::Entered>) {
@@ -224,18 +348,25 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.confirm.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.dialog.is_some()
+            || self.confirm.is_some()
+            || self.notes.has_modal()
+            || self.services.is_modal_open()
+            || self.soundfonts.is_open()
+            || ctx.egui_wants_keyboard_input()
+        {
             return;
         }
         let shortcut = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
         let ctrl = Modifiers::COMMAND;
 
-        if shortcut(ctrl, Key::Z) {
-            self.doc.undo();
-            self.after_edit();
-        }
+        // Shortcuts match with extra Shift held, so the Shift variants go first.
         if shortcut(ctrl, Key::Y) || shortcut(ctrl | Modifiers::SHIFT, Key::Z) {
             self.doc.redo();
+            self.after_edit();
+        }
+        if shortcut(ctrl, Key::Z) {
+            self.doc.undo();
             self.after_edit();
         }
         if shortcut(ctrl, Key::S) {
@@ -257,16 +388,33 @@ impl App {
         if shortcut(ctrl, Key::Num2) {
             self.editor.caret.voice = 1;
         }
+        if shortcut(ctrl | Modifiers::SHIFT, Key::ArrowRight) {
+            self.editor.extend_measure(&self.doc.song, 1);
+        }
+        if shortcut(ctrl | Modifiers::SHIFT, Key::ArrowLeft) {
+            self.editor.extend_measure(&self.doc.song, -1);
+        }
         if shortcut(ctrl, Key::ArrowRight) {
             self.editor.move_measure(&self.doc.song, 1);
         }
         if shortcut(ctrl, Key::ArrowLeft) {
             self.editor.move_measure(&self.doc.song, -1);
         }
+        if shortcut(ctrl, Key::A) {
+            self.editor.select_all(&self.doc.song);
+        }
+        if shortcut(ctrl, Key::L) {
+            self.toggle_loop_selection();
+        }
 
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
             match ev {
+                // The platform turns Ctrl+C/X/V (and Ctrl/Shift+Insert,
+                // Shift+Delete) into these.
+                egui::Event::Copy => self.copy(ctx, false),
+                egui::Event::Cut => self.copy(ctx, true),
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => self.paste(),
                 egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
                     self.key(key, modifiers);
                 }
@@ -327,7 +475,10 @@ impl App {
         }
         match key {
             Key::Space => self.toggle_play(),
+            Key::Escape if self.editor.selection.is_some() => self.editor.selection = None,
             Key::Escape => self.stop(),
+            Key::ArrowRight if m.shift => self.editor.extend_beat(&song, 1),
+            Key::ArrowLeft if m.shift => self.editor.extend_beat(&song, -1),
             Key::ArrowRight => {
                 if self.editor.at_song_end(&song) {
                     self.editor.append_measure(&mut self.doc);
@@ -338,14 +489,8 @@ impl App {
             Key::ArrowLeft => self.editor.move_beat(&song, -1),
             Key::ArrowUp => self.editor.move_string(&song, -1),
             Key::ArrowDown => self.editor.move_string(&song, 1),
-            Key::Home => {
-                self.editor.caret.measure = 0;
-                self.editor.caret.beat = 0;
-            }
-            Key::End => {
-                self.editor.caret.measure = song.headers.len().saturating_sub(1);
-                self.editor.caret.beat = 0;
-            }
+            Key::Home => self.editor.goto(&song, self.editor.caret.track, 0, 0),
+            Key::End => self.editor.goto(&song, self.editor.caret.track, song.headers.len().saturating_sub(1), 0),
             Key::PageDown => self.editor.move_measure(&song, 4),
             Key::PageUp => self.editor.move_measure(&song, -4),
             Key::Insert => self.editor.insert_beat(&mut self.doc),
@@ -365,13 +510,11 @@ impl App {
             PanelAction::Stroke(d) => self.editor.set_stroke(&mut self.doc, d),
             PanelAction::Voice(v) => self.editor.caret.voice = v,
             PanelAction::SelectTrack(t) => {
-                self.editor.caret.track = t;
-                self.editor.caret.clamp(&self.doc.song);
+                let c = self.editor.caret;
+                self.editor.goto(&self.doc.song, t, c.measure, c.beat);
             }
             PanelAction::SelectMeasure(m) => {
-                self.editor.caret.measure = m;
-                self.editor.caret.beat = 0;
-                self.editor.caret.clamp(&self.doc.song);
+                self.editor.goto(&self.doc.song, self.editor.caret.track, m, 0);
                 if self.playback.is_playing() {
                     let tick = self.doc.song.headers[m].start;
                     let rev = self.doc.revision;
@@ -547,376 +690,6 @@ impl App {
             DialogResult::BeatText(text) => self.editor.set_beat_text(&mut self.doc, text),
         }
     }
-
-    // ----------------------------------------------------------------- menus
-
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New            Ctrl+N").clicked() {
-                    self.guard_discard(AfterDiscard::New);
-                }
-                if ui.button("Open…          Ctrl+O").clicked() {
-                    self.guard_discard(AfterDiscard::Open(None));
-                }
-                ui.menu_button("Open recent", |ui| {
-                    let recent = self.settings.recent.clone();
-                    if recent.is_empty() {
-                        ui.weak("No recent files");
-                    }
-                    for p in recent {
-                        if ui.button(p.display().to_string()).clicked() {
-                            self.guard_discard(AfterDiscard::Open(Some(p)));
-                        }
-                    }
-                });
-                ui.separator();
-                if ui.button("Save           Ctrl+S").clicked() {
-                    self.save(false);
-                }
-                if ui.button("Save as…").clicked() {
-                    self.save(true);
-                }
-                ui.menu_button("Export", |ui| {
-                    if ui.button("MIDI (.mid)").clicked() {
-                        self.export("mid", "MIDI");
-                    }
-                    if ui.button("Guitar Pro 5 (.gp5)").clicked() {
-                        self.export("gp5", "Guitar Pro 5");
-                    }
-                });
-                ui.separator();
-                if ui.button("Quit").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                let undo = self.doc.undo_label().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Undo".into());
-                if ui.add_enabled(self.doc.can_undo(), egui::Button::new(format!("{undo}   Ctrl+Z"))).clicked() {
-                    self.doc.undo();
-                    self.after_edit();
-                }
-                let redo = self.doc.redo_label().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Redo".into());
-                if ui.add_enabled(self.doc.can_redo(), egui::Button::new(format!("{redo}   Ctrl+Y"))).clicked() {
-                    self.doc.redo();
-                    self.after_edit();
-                }
-                ui.separator();
-                ui.radio_value(&mut self.editor.caret.voice, 0, "Voice 1   Ctrl+1");
-                ui.radio_value(&mut self.editor.caret.voice, 1, "Voice 2   Ctrl+2");
-            });
-            ui.menu_button("Composition", |ui| {
-                let m = self.editor.caret.measure;
-                if ui.button("Song properties…").clicked() {
-                    self.dialog = Some(Dialog::SongInfo(self.doc.song.info.clone()));
-                }
-                if ui.button("Tempo…").clicked() {
-                    let bpm = self.doc.song.headers[m].tempo.quarter_bpm() as f32;
-                    self.dialog = Some(Dialog::Tempo { measure: m, bpm, to_end: true });
-                }
-                if ui.button("Time signature…").clicked() {
-                    let ts = self.doc.song.headers[m].time_signature;
-                    self.dialog =
-                        Some(Dialog::TimeSignature { measure: m, numerator: ts.numerator, denominator: ts.denominator, to_end: true });
-                }
-                if ui.button("Key signature / clef…").clicked() {
-                    let mm = &self.doc.song.tracks[self.editor.caret.track].measures[m];
-                    self.dialog = Some(Dialog::KeySignature { measure: m, key: mm.key_signature, clef: mm.clef, to_end: true });
-                }
-                if ui.button("Repeats / endings…").clicked() {
-                    let h = &self.doc.song.headers[m];
-                    self.dialog =
-                        Some(Dialog::Repeat { measure: m, open: h.repeat_open, close: h.repeat_close, alternatives: h.repeat_alternative });
-                }
-                if ui.button("Marker…").clicked() {
-                    let mk = self.doc.song.headers[m].marker.clone();
-                    let (title, color) =
-                        mk.map(|k| (k.title, [k.color.r, k.color.g, k.color.b])).unwrap_or_else(|| (String::new(), [220, 30, 30]));
-                    self.dialog = Some(Dialog::Marker { measure: m, title, color });
-                }
-                let mut lb = self.doc.song.headers[m].line_break;
-                if ui.checkbox(&mut lb, "Line break after this measure").changed() {
-                    self.doc.edit_song("Line break", |s| {
-                        s.headers[m].line_break = lb;
-                        true
-                    });
-                }
-            });
-            ui.menu_button("Track", |ui| {
-                if ui.button("Add track").clicked() {
-                    self.add_track();
-                }
-                if ui.add_enabled(self.doc.song.tracks.len() > 1, egui::Button::new("Remove track")).clicked() {
-                    self.remove_track();
-                }
-                if ui.button("Properties / tuning…").clicked() {
-                    self.open_track_dialog(self.editor.caret.track);
-                }
-            });
-            ui.menu_button("Measure", |ui| {
-                let m = self.editor.caret.measure;
-                if ui.button("Add measure at end").clicked() {
-                    self.editor.append_measure(&mut self.doc);
-                }
-                if ui.button("Insert measure before").clicked() {
-                    self.doc.edit_song("Insert measure", |s| {
-                        s.insert_measure(m);
-                        true
-                    });
-                    self.after_edit();
-                }
-                if ui.add_enabled(self.doc.song.headers.len() > 1, egui::Button::new("Remove measure")).clicked() {
-                    self.doc.edit_song("Remove measure", |s| {
-                        s.remove_measure(m);
-                        true
-                    });
-                    self.after_edit();
-                }
-                if ui.button("Clear measure (this track)").clicked() {
-                    let t = self.editor.caret.track;
-                    self.doc.edit_track("Clear measure", t, |s| {
-                        let h = s.headers[m].clone();
-                        fill_with_rests(&mut s.tracks[t].measures[m], h.start, h.length());
-                        true
-                    });
-                    self.after_edit();
-                }
-            });
-            ui.menu_button("Beat", |ui| {
-                if ui.button("Insert rest   Insert").clicked() {
-                    self.editor.insert_beat(&mut self.doc);
-                }
-                if ui.button("Delete        Delete").clicked() {
-                    self.editor.delete_note(&mut self.doc);
-                }
-                if ui.button("Text…").clicked() {
-                    let text = self.doc.song.beat(self.editor.caret.beat_ref()).and_then(|b| b.text.clone()).unwrap_or_default();
-                    self.dialog = Some(Dialog::BeatText { text });
-                }
-            });
-            ui.menu_button("Player", |ui| {
-                if ui.button("Play / pause   Space").clicked() {
-                    self.toggle_play();
-                }
-                if ui.button("Stop           Esc").clicked() {
-                    self.stop();
-                }
-                ui.separator();
-                let mut met = self.playback.metronome;
-                if ui.checkbox(&mut met, "Metronome   Ctrl+M").changed() {
-                    self.playback.set_metronome(met);
-                }
-                ui.checkbox(&mut self.playback.count_in, "Count-in");
-                let mut looping = self.playback.loop_range.is_some();
-                if ui.checkbox(&mut looping, "Loop current measure(s)").changed() {
-                    let m = self.editor.caret.measure;
-                    self.playback.loop_range = looping.then_some((m, m));
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Transpose");
-                    ui.add(egui::DragValue::new(&mut self.playback.transpose).range(-12..=12));
-                });
-                ui.separator();
-                ui.label(RichText::new("Output").strong());
-                let synth_selected = self.settings.midi_port.is_none();
-                if ui.radio(synth_selected, "Built-in synthesizer (SoundFont)").clicked() {
-                    self.settings.midi_port = None;
-                    self.reopen_output();
-                }
-                for port in tg_player::list_ports() {
-                    let sel = self.settings.midi_port.as_deref() == Some(port.as_str());
-                    if ui.radio(sel, format!("MIDI: {port}")).clicked() {
-                        self.settings.midi_port = Some(port);
-                        self.reopen_output();
-                    }
-                }
-                if ui.button("Choose SoundFont…").clicked()
-                    && let Some(p) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file()
-                {
-                    self.settings.soundfont = Some(p);
-                    self.settings.midi_port = None;
-                    self.reopen_output();
-                }
-                if ui.add(egui::Slider::new(&mut self.settings.master_volume, 0.0..=1.0).text("Volume")).changed() {
-                    self.playback.player.set_master_volume(self.settings.master_volume);
-                }
-                if ui.button("All notes off (panic)").clicked() {
-                    self.playback.player.panic();
-                }
-            });
-            ui.menu_button("View", |ui| {
-                ui.checkbox(&mut self.score.show_notation, "Standard notation");
-                ui.checkbox(&mut self.score.show_tab, "Tablature");
-                ui.checkbox(&mut self.settings.show_fretboard, "Fretboard");
-                ui.checkbox(&mut self.score.follow, "Follow playback");
-                ui.horizontal(|ui| {
-                    ui.label("Zoom");
-                    ui.add(egui::Slider::new(&mut self.score.zoom, 0.5..=2.5).step_by(0.05));
-                });
-                if ui.checkbox(&mut self.settings.dark, "Dark mode").changed() {
-                    ui.ctx().set_visuals(if self.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
-                }
-            });
-            ui.menu_button("Help", |ui| {
-                if ui.button("Keyboard shortcuts").clicked() {
-                    self.dialog = Some(Dialog::Shortcuts);
-                }
-                if ui.button("About").clicked() {
-                    self.dialog = Some(Dialog::About);
-                }
-            });
-        });
-    }
-
-    fn reopen_output(&mut self) {
-        self.playback.stop();
-        let sf = self.settings.soundfont.clone();
-        let port = self.settings.midi_port.clone();
-        self.playback.open_output(sf, port);
-        self.playback.player.set_master_volume(self.settings.master_volume);
-        self.playback.update_tracks(&self.doc.song);
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let b = |ui: &mut egui::Ui, s: &str, tip: &str| {
-                ui.add(egui::Button::new(RichText::new(s).size(16.0)).min_size(vec2(28.0, 26.0))).on_hover_text(tip).clicked()
-            };
-            if b(ui, "🗋", "New (Ctrl+N)") {
-                self.guard_discard(AfterDiscard::New);
-            }
-            if b(ui, "🗁", "Open (Ctrl+O)") {
-                self.guard_discard(AfterDiscard::Open(None));
-            }
-            if b(ui, "💾", "Save (Ctrl+S)") {
-                self.save(false);
-            }
-            ui.separator();
-            if ui
-                .add_enabled(self.doc.can_undo(), egui::Button::new(RichText::new("⟲").size(16.0)))
-                .on_hover_text("Undo (Ctrl+Z)")
-                .clicked()
-            {
-                self.doc.undo();
-                self.after_edit();
-            }
-            if ui
-                .add_enabled(self.doc.can_redo(), egui::Button::new(RichText::new("⟳").size(16.0)))
-                .on_hover_text("Redo (Ctrl+Y)")
-                .clicked()
-            {
-                self.doc.redo();
-                self.after_edit();
-            }
-            ui.separator();
-            if b(ui, "⏮", "First measure") {
-                self.editor.caret.measure = 0;
-                self.editor.caret.beat = 0;
-                if self.playback.is_playing() {
-                    let rev = self.doc.revision;
-                    self.playback.play_from(&self.doc.song, rev, 0, 0);
-                }
-            }
-            if b(ui, "⏪", "Previous measure") {
-                self.editor.move_measure(&self.doc.song.clone(), -1);
-            }
-            let playing = self.playback.is_playing() || self.playback.player.is_counting_in();
-            if b(ui, if playing { "⏸" } else { "▶" }, "Play / pause (Space)") {
-                self.toggle_play();
-            }
-            if b(ui, "⏹", "Stop (Esc)") {
-                self.stop();
-            }
-            if b(ui, "⏩", "Next measure") {
-                self.editor.move_measure(&self.doc.song.clone(), 1);
-            }
-            ui.separator();
-            let t = self.playback.elapsed();
-            let total = self.playback.length();
-            ui.label(RichText::new(format!("{} / {}", clock(t), clock(total))).monospace().size(15.0));
-            let m = self.playback.score_position(&self.doc.song).map(|(m, _)| m).unwrap_or(self.editor.caret.measure);
-            let bpm = self.doc.song.headers.get(m).map(|h| h.tempo.quarter_bpm()).unwrap_or(120.0) * self.playback.player.speed();
-            ui.label(RichText::new(format!("♩ = {bpm:.0}")).size(14.0));
-            ui.separator();
-            let mut met = self.playback.metronome;
-            if ui.toggle_value(&mut met, "🔔").on_hover_text("Metronome (Ctrl+M)").changed() {
-                self.playback.set_metronome(met);
-            }
-            ui.toggle_value(&mut self.playback.count_in, "1234").on_hover_text("Count-in before playing");
-            let mut looping = self.playback.loop_range.is_some();
-            if ui.toggle_value(&mut looping, "🔁").on_hover_text("Loop the current measure (Player menu)").changed() {
-                let m = self.editor.caret.measure;
-                self.playback.loop_range = looping.then_some((m, m));
-            }
-            if let Some((a, b)) = &mut self.playback.loop_range {
-                let n = self.doc.song.headers.len();
-                ui.label("from");
-                ui.add(egui::DragValue::new(a).range(0..=n - 1).custom_formatter(|v, _| format!("{}", v as usize + 1)));
-                ui.label("to");
-                let min = *a;
-                ui.add(egui::DragValue::new(b).range(min..=n - 1).custom_formatter(|v, _| format!("{}", v as usize + 1)));
-                if *b < *a {
-                    *b = *a;
-                }
-            }
-            ui.separator();
-            let mut speed = (self.playback.player.speed() * 100.0) as f32;
-            if ui
-                .add(egui::Slider::new(&mut speed, 25.0..=200.0).suffix("%").text("speed"))
-                .on_hover_text("Playback speed (no rebuild, applies instantly)")
-                .changed()
-            {
-                self.playback.player.set_speed(speed as f64 / 100.0);
-            }
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            match self.playback.status() {
-                Status::Loading(s) => {
-                    ui.spinner();
-                    ui.label(s);
-                }
-                Status::Ready(s) => {
-                    ui.label(format!("🔊 {s}"));
-                }
-                Status::Error(s) => {
-                    ui.colored_label(egui::Color32::from_rgb(220, 60, 60), format!("⚠ {s}"));
-                }
-            }
-            ui.separator();
-            let c = self.editor.caret;
-            let song = &self.doc.song;
-            ui.label(format!(
-                "Track {} · Measure {}/{} · Beat {} · String {} · Voice {}",
-                c.track + 1,
-                c.measure + 1,
-                song.headers.len(),
-                c.beat + 1,
-                c.string,
-                c.voice + 1
-            ));
-            if let Some(n) = song.note(c.beat_ref(), c.voice, c.string) {
-                if song.track_is_percussion(c.track) {
-                    ui.label(format!("· {}", tg_model::gm::drum_name(n.fret)));
-                } else {
-                    ui.label(format!("· {}", tg_model::gm::note_name(song.tracks[c.track].note_pitch(n))));
-                }
-            }
-            if let Some((msg, err)) = &self.message {
-                ui.separator();
-                if *err {
-                    ui.colored_label(egui::Color32::from_rgb(220, 60, 60), msg);
-                } else {
-                    ui.label(msg);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(format!("UI {:.1} ms · sequence built in {:.1} ms", self.ui_ms, self.playback.last_build_ms));
-            });
-        });
-    }
 }
 
 fn is_export_only(p: &Path) -> bool {
@@ -932,8 +705,9 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // housekeeping that must run even when nothing is drawn
         let song = self.doc.song.clone();
+        self.sync_trainer();
         self.playback.sync(&song, self.doc.revision);
-        if self.playback.poll(&song) && self.playback.loop_range.is_none() {
+        if self.playback.poll(&song) && self.playback.loop_region.is_none() {
             // reached the end
         }
         self.playback.tick_preview();
@@ -942,6 +716,12 @@ impl eframe::App for App {
         } else if matches!(self.playback.status(), Status::Loading(_)) || self.playback.is_stale(self.doc.revision) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+
+        // delayed update check; closing to install a downloaded update
+        self.services.tick(ctx);
+        // SoundFont downloads finish even with their window closed
+        let actions = self.soundfonts.tick(ctx);
+        self.apply_soundfont_actions(actions);
 
         // window close with unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.doc.dirty {
@@ -957,7 +737,7 @@ impl eframe::App for App {
         if let Some(p) = dropped.into_iter().next() {
             self.guard_discard(AfterDiscard::Open(Some(p)));
         }
-        let title = format!("RustGuitar - {}", self.doc.title());
+        let title = crate::build_info::window_title(Some(&self.doc.title()));
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
@@ -974,60 +754,81 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let tk = Tokens::of(ui);
+        let bar = |x: i8, y: i8| egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(x, y));
+        egui::Panel::top("top_bar").exact_size(chrome::TOP_BAR_HEIGHT).frame(bar(10, 0)).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status").exact_size(chrome::STATUS_BAR_HEIGHT).frame(bar(12, 0)).show(ui, |ui| self.status_bar(ui));
 
         let song = self.doc.song.clone();
         let play = if self.playback.is_playing() { self.playback.score_position(&song) } else { None };
         let mut actions = Vec::new();
 
-        egui::Panel::bottom("tracks").resizable(true).default_size(150.0).min_size(60.0).show(ui, |ui| {
-            panels::tracks(ui, &song, self.editor.caret.track, self.editor.caret.measure, play.map(|p| p.0), &mut actions);
-        });
+        let hovered_measure = egui::Panel::bottom("tracks")
+            .resizable(true)
+            .default_size(140.0)
+            .min_size(64.0)
+            .frame(bar(12, 8))
+            .show(ui, |ui| panels::tracks(ui, &song, self.editor.caret.track, self.editor.caret.measure, play.map(|p| p.0), &mut actions))
+            .inner;
+        self.score.measure_preview(&ctx, &song, self.doc.revision, hovered_measure, self.settings.dark);
         if self.settings.show_fretboard && !song.track_is_percussion(self.editor.caret.track) {
-            let fret_h = song.tracks[self.editor.caret.track].strings.len() as f32 * 16.0 + 26.0;
-            egui::Panel::bottom("fretboard").resizable(false).exact_size(fret_h).show(ui, |ui| {
+            let fret_h = song.tracks[self.editor.caret.track].strings.len() as f32 * 15.0 + 34.0;
+            egui::Panel::bottom("fretboard").resizable(false).exact_size(fret_h).frame(bar(12, 8)).show(ui, |ui| {
                 let c = self.editor.caret;
                 let track = &song.tracks[c.track];
-                let current: Vec<(u8, u8)> = song
-                    .beat(c.beat_ref())
-                    .map(|b| b.voices[c.voice].notes.iter().map(|n| (n.string, n.fret)).collect())
-                    .unwrap_or_default();
-                let sounding = if let Some((m, t)) = play {
-                    let mm = &track.measures[m];
-                    mm.beat_index_covering(t).map(|bi| mm.beats[bi].notes().map(|n| (n.string, n.fret)).collect()).unwrap_or_default()
+                // the whole measure (the playing one, else the caret's) stays on the neck, dimmed;
+                // the caret's beat (stopped) or what sounds right now (playing) is lit
+                let measure = play.map(|p| p.0).unwrap_or(c.measure);
+                let in_measure = self.fret_measure.get(&song, self.doc.revision, c.track, measure);
+                let lit: Vec<(u8, u8)> = if play.is_some() {
+                    let player = &self.playback.player;
+                    crate::fret_notes::sounding_positions(player.sequence(), &song, c.track, self.playback.transpose, player.position())
                 } else {
-                    Vec::new()
+                    song.beat(c.beat_ref())
+                        .map(|b| b.voices[c.voice].notes.iter().map(|n| (n.string, n.fret)).collect())
+                        .unwrap_or_default()
                 };
-                let shown = if play.is_some() { Vec::new() } else { current };
-                panels::fretboard(ui, track, &shown, &sounding, c.string, &mut actions);
+                let marks = panels::FretMarks { measure: in_measure, lit: &lit, playing: play.is_some() };
+                panels::fretboard(ui, track, &marks, c.string, &mut actions);
             });
         }
-        egui::Panel::left("palette").resizable(true).default_size(190.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| panels::palette(ui, &song, &self.editor, &mut actions));
-        });
+        if self.settings.show_inspector {
+            egui::Panel::left("inspector").resizable(false).exact_size(224.0).frame(bar(12, 10)).show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| panels::palette(ui, &song, &self.editor, &mut actions));
+            });
+        }
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-            let frame = ScoreFrame {
-                song: &song,
-                revision: self.doc.revision,
-                caret: self.editor.caret,
-                play,
-                playing: play.is_some(),
-                dark: self.settings.dark,
-            };
-            if let Some(ScoreAction::SetCaret { measure, beat, string }) = self.score.ui(ui, &frame) {
-                self.editor.caret.measure = measure;
-                self.editor.caret.beat = beat;
-                if let Some(s) = string {
-                    self.editor.caret.string = s;
+        let score_rect = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let frame = ScoreFrame {
+                    song: &song,
+                    revision: self.doc.revision,
+                    caret: self.editor.caret,
+                    selection: self.editor.span(&song),
+                    can_paste: self.editor.clipboard.is_some(),
+                    play,
+                    playing: play.is_some(),
+                    dark: self.settings.dark,
+                };
+                match self.score.ui(ui, &frame) {
+                    Some(ScoreAction::SetCaret { track, measure, beat, string, extend }) => {
+                        if extend {
+                            self.editor.extend_to(&song, track, measure, beat);
+                        } else {
+                            self.editor.goto(&song, track, measure, beat);
+                        }
+                        if let Some(s) = string {
+                            self.editor.caret.string = s;
+                            self.editor.caret.clamp(&song);
+                        }
+                    }
+                    Some(ScoreAction::Command(cmd)) => self.score_command(ui.ctx(), cmd),
+                    None => {}
                 }
-                self.editor.caret.clamp(&self.doc.song);
-                self.editor.sync_duration(&self.doc.song);
-                self.editor.fret_input.reset();
-            }
-        });
+            })
+            .response
+            .rect;
 
         for a in actions {
             self.apply_panel(a);
@@ -1044,45 +845,31 @@ impl eframe::App for App {
             }
         }
         if let Some(then) = self.confirm.take() {
-            let mut keep = true;
-            egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
-                &ctx,
-                |ui| {
-                    ui.label(format!("Save changes to {}?", self.doc.title().trim_end_matches(" *")));
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            keep = false;
-                            if self.save(false) {
-                                self.confirm = Some(then_clone(&then));
-                            }
-                        }
-                        if ui.button("Don't save").clicked() {
-                            keep = false;
-                            self.doc.dirty = false;
-                            self.confirm = Some(then_clone(&then));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                },
-            );
-            if keep {
-                self.confirm = Some(then);
-            } else if let Some(next) = self.confirm.take() {
-                self.after_discard(next);
-            }
+            self.confirm_discard(&ctx, then, tk);
         }
+        self.services.show(&ctx, score_rect);
+        let current = self.settings.soundfont.clone();
+        let sf = soundfont_window::Context {
+            current: current.as_deref(),
+            song: &song,
+            from_measure: self.editor.caret.measure,
+            volume: self.settings.master_volume,
+        };
+        let actions = self.soundfonts.show(&ctx, &sf);
+        self.apply_soundfont_actions(actions);
+        self.notes.show(&ctx, chrome::TOP_BAR_HEIGHT);
 
         // remember view settings
         self.settings.zoom = self.score.zoom;
         self.settings.show_notation = self.score.show_notation;
         self.settings.show_tab = self.score.show_tab;
+        self.settings.multi_track = self.score.multi_track;
         self.settings.follow = self.score.follow;
         self.settings.metronome = self.playback.metronome;
         self.settings.count_in = self.playback.count_in;
         let ms = t0.elapsed().as_secs_f32() * 1000.0;
         self.ui_ms = if self.ui_ms == 0.0 { ms } else { self.ui_ms * 0.9 + ms * 0.1 };
+        crate::links::open_requested(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1091,13 +878,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.playback.stop();
-    }
-}
-
-fn then_clone(a: &AfterDiscard) -> AfterDiscard {
-    match a {
-        AfterDiscard::New => AfterDiscard::New,
-        AfterDiscard::Open(p) => AfterDiscard::Open(p.clone()),
-        AfterDiscard::Quit => AfterDiscard::Quit,
+        self.services.on_exit();
     }
 }

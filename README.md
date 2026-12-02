@@ -11,6 +11,51 @@ cargo run --release -p rustguitar -- samples\demo.gp5
 Put any `.sf2` SoundFont in `soundfont/` (next to the executable or the working directory), or pick one in **Player → Choose SoundFont**.
 Without one, RustGuitar plays through the first system MIDI port (on Windows, *Microsoft GS Wavetable Synth*).
 
+## Building a release
+
+Every build handed out has its own version. Bump `version` under `[workspace.package]` in `Cargo.toml` (patch number: 0.1.1, 0.1.2, …),
+commit, then:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+This builds into `target\package` (so a copy running from `target\release` doesn't get in the way) and writes:
+
+* `dist\RustGuitar-v<version>.exe`: the app, with its icon and version information (Explorer → Properties → Details) built in.
+* `dist\RustGuitar-v<version>.exe.sha256`: its SHA-256 in `sha256sum` format, for the GitHub release.
+* `dist\build-manifest-v<version>.json`: version, build number, commit, size and SHA-256.
+* `dist\symbols\RustGuitar-v<version>.pdb`: the debug symbols (line tables) of that exact build. They are not needed to run the app and
+  are not shipped with it, but they turn a crash stack trace or a profile of that build into function names and line numbers.
+
+The script refuses to overwrite an existing version. The window title shows the version, the build number (commit count) and the
+short commit hash, with `+` when the build had uncommitted changes (`src/build_info.rs`, stamped by `build.rs`).
+The icon is drawn by `tools/make-icon` (`cargo run -p make-icon` regenerates `assets/icon/`).
+
+To publish, create a GitHub release tagged `v<version>` and attach `RustGuitar-v<version>.exe` and its `.sha256`.
+
+## Updates and support
+
+**Help → Check for updates…** asks GitHub for the latest release of the repository in `src/product.rs` (`GITHUB_REPO`; the
+`RUSTGUITAR_UPDATE_REPO` environment variable overrides it, e.g. `owner/fork`). When it is newer, the window shows the release notes
+and **Download & restart** downloads `RustGuitar-v<version>.exe`, checks that it is a complete Windows program (size, `MZ`/`PE`
+header) and, when the release has the `.sha256` file, that its SHA-256 matches. Nothing is replaced unless every check passes.
+The new exe is staged next to the running one and swapped in when RustGuitar closes (through the usual "save your changes?" prompt),
+then started again. A versioned portable copy (`RustGuitar-v0.1.1.exe`) becomes `RustGuitar-v0.1.2.exe` in the same folder;
+a renamed copy, or one in a folder it can't write, is replaced in place.
+
+A quiet check also runs 5 seconds after startup. It reuses the last answer for 12 hours (`update_check.json`), says nothing when
+offline, and shows an **Update v…** pill in the top bar when a new version is out. Startup never waits on the network.
+
+RustGuitar is free; the heart in the top bar (and **Help → Support RustGuitar…**) opens the askit.fun support window: the support
+page link, the supporters' shout-outs and the credits. A small welcome card asks once on first launch and never again, however it is
+closed. The shout-outs are fetched only when that window opens, cached (`supporters.json`) and shown from the cache at once next
+time; offline it shows the saved list with a note. The app never takes payment, it only opens the support page in the browser.
+
+HTTPS goes through Windows WinHTTP (system proxy, certificates and TLS), so no HTTP or TLS crate is built in; on other systems the
+online features stay quiet. The state files live in the app's data folder (`%APPDATA%\RustGuitar\data`). This is all in the
+`rg-services` crate (no GUI code); the windows are in `rustguitar-app/src/services/`.
+
 ## Workspace
 
 | Crate | What it does |
@@ -24,9 +69,46 @@ Without one, RustGuitar plays through the first system MIDI port (on Windows, *M
 | `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader |
 | `formats/tg-format-tg` | TuxGuitar `.tg` 2.0 reader and writer |
 | `formats/tg-format-midi` | Standard MIDI file importer |
+| `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs (WinHTTP, no GUI) |
 | `rustguitar-app` | The egui desktop application |
 
-Every crate below the app is free of GUI code and has its own tests (`cargo test --workspace`, about 150 tests).
+Every crate below the app is free of GUI code and has its own tests (`cargo test --workspace`, about 170 tests).
+
+## Selection, clipboard and multi-track view
+
+* **Select** beats by dragging across the score from any note, with Shift+Left/Right or Shift+click, whole measures with
+  Ctrl+Shift+Left/Right, all measures of a track with Ctrl+A. A selection belongs to the current track (and, for beats, the current
+  voice); Escape clears it. Right-click the score for Loop selection, cut, copy, paste and delete.
+* **Copy / cut / paste / delete** with Ctrl+C / Ctrl+X / Ctrl+V / Delete (also in the Edit menu). Each is one undo step.
+  * Beats paste by *insertion* before the caret (or replace a selected beat range); later beats move on and measures are appended as needed.
+  * Measures paste by *replacing* measures of the current track from the caret, in any track, appending measures past the end of the song.
+    Content is fitted to the target: notes on strings the track lacks are dropped, and a longer measure is cut at the barline (a pasted
+    3/4 bar appended at the end keeps its 3/4). Shared header data (tempo, repeats, markers) is never overwritten.
+  * Deleting beats closes up each measure (the end fills with rests); deleting measures clears them to rests.
+  * Pasted content never starts tied to the note before it.
+* **View → All tracks** stacks every track's staff in each system. Measures share their widths and beats at the same tick line up across
+  tracks (each measure is spaced on the union of its tracks' beat starts). Clicking a staff makes that track current.
+* **Measure preview:** rest the pointer on a cell of any track in the track list's measure grid, and that measure appears in a small
+  card, drawn by the score renderer. It waits 350 ms, so sweeping across the grid draws nothing. It lays out only that one measure
+  (`tg_layout::layout_measures`), once per track, measure and edit.
+* **Fretboard:** shows every note of the current measure (the caret's, or the playing one) dimmed, with a count for repeated
+  positions. The caret's beat is lit when stopped. While playing, the notes sounding right now are lit, taken from the player's note
+  spans, so ties, let-ring and long notes stay lit for as long as they really sound. The measure's notes are collected once per edit
+  (`fret_notes.rs`).
+
+The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `paste_clip`) and the multi-staff layout in `tg-layout`
+(`layout_tracks`); the app only maps keys and the selection onto them.
+
+## Practice: loops and the speed trainer
+
+* **Loop selection** (Ctrl+L, the loop button, or right-click) loops exactly what is selected: whole measures, or a beat range that may
+  start and end mid-measure. With nothing selected it loops the caret's measure; asking again for the same region stops looping.
+* **Speed trainer** (the button next to the loop): start the loop slow and speed it up as you practise. Set the start and target speed
+  in % of the written tempo or in BPM, the step (+1 BPM, +5 %, …) and after how many loops to step. The transport shows the loop count
+  and current tempo while it runs ("Loop 6 · 90 BPM"). Speed changes are instant (the engine scales time; nothing is rebuilt), and each
+  run starts at the beginning of the loop so every pass is a whole one.
+* The engine counts a pass each time the loop wraps; `tg_player::Trainer` turns that counter into the next speed and
+  `tg_player::SpeedRamp` is the pure schedule (both unit-tested). The app only stores the settings and shows the progress.
 
 ## MIDI player: what changed
 
@@ -71,10 +153,11 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 
 | Operation | Median |
 |---|---|
-| Parse GP5 | 27 ms |
-| Parse `.tg` (8 MB XML) | 92 ms |
+| Parse GP5 | 8–10 ms |
+| Parse `.tg` (8 MB XML) | 84–95 ms |
 | Build full MIDI sequence (130k events) | 11 ms |
-| Layout a track | 0.2 ms |
+| Layout one track | 0.35 ms |
+| Layout all 3 tracks (multi-track view) | 0.7 ms |
 | Undo snapshot (one track) | 1.2 ms |
 | UI frame (status bar readout) | 0.3–0.5 ms |
 
@@ -82,6 +165,17 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 * **Layout:** computed once per change and cached. Only visible systems and visible measure-grid cells are painted.
 * **Startup:** the window shows first. The audio device opens and the 71 MB SoundFont parses on a background thread. Play pressed before then starts
   as soon as it is ready.
+* **Download size:** the whole app is one exe of about 7 MB (it was 12.6 MB). How:
+  * fat LTO and `panic = "abort"` (nothing catches panics);
+  * dependencies built for size (`opt-level = "s"`), except the hot ones (the synthesizer, zip/XML parsing, the allocator) and our own crates.
+    `"z"` came out 2.5 MB *larger* after LTO;
+  * no regex, colour or timestamps in logging; no zopfli in zip;
+  * no `webbrowser`/url/ICU: hyperlinks go to the OS (`links.rs`);
+  * on Windows, the system's Segoe UI and Consolas instead of embedded fonts.
+
+  None of this slowed the benchmarks above. Debug symbols (PDB) are archived next to each build in `dist\symbols\`, never shipped.
+  SoundFonts are downloaded on demand, never bundled. Check before adding a dependency: an HTTP/TLS stack alone would add 2–3 MB.
+  The app already does HTTPS through Windows' WinHTTP (`rg-services`).
 
 ## Not ported yet
 
@@ -91,7 +185,8 @@ TuxGuitar has about 268k lines of Java. These parts are not in RustGuitar yet:
 * Power Tab (`.ptb`) and TablEdit (`.tef`) import.
 * Audio (WAV) export.
 * Chord editor, tuner, lyrics editing and display.
-* Multi-track score view, measure copy/paste and selection ranges.
+* Paste-special options (TuxGuitar's measure "insert" mode, copying headers), and copying between files through the system clipboard
+  (the clip stays inside the app).
 * Plugins, translations, and the Android app.
 
 The model and format crates already carry chords, lyrics and markers, so most of these are UI work on top of the existing crates.

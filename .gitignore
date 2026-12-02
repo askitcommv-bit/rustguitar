@@ -2,3 +2,4 @@
 /soundfont/*.sf2
 *.tmp
 /samples/big/
+/dist

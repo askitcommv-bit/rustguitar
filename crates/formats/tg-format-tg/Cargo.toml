@@ -8,5 +8,6 @@ license.workspace = true
 [dependencies]
 tg-model.workspace = true
 thiserror.workspace = true
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# Deflate through flate2 + zlib-rs only; "deflate" also pulls in zopfli, a slow max-compression encoder we never use.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42"

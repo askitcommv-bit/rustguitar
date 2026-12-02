@@ -1,5 +1,6 @@
-//! Hand-built GP3 and GP4 byte fixtures (no real files are available
-//! offline), laid out field by field after the GP3/GP4 specifications.
+//! Hand-built GP3, GP4 and GP 5.10 byte fixtures (no real files are
+//! available offline), laid out field by field after the format
+//! specifications. (GP 5.00 is covered by the writer round trip.)
 
 use tg_format_gtp::{GtpVersion, detect, read};
 use tg_model::*;
@@ -64,6 +65,24 @@ impl B {
         self.i32(1).i32(channel).i32(channel + 1).i32(24).i32(0);
         self.0.extend_from_slice(&[0, 0, 255, 0]);
         self
+    }
+    /// The GP 5.10 fields that follow [`B::track`]: clef (12 = bass),
+    /// RSE block and the two RSE effect names.
+    fn track_gp510_tail(&mut self, clef: i32) -> &mut Self {
+        self.zeros(5).i32(clef).zeros(40).sbi(b"").sbi(b"")
+    }
+    /// One GP5 measure whose first voice holds a single whole beat (a note
+    /// on string 1 at `fret`, or a rest) and whose second voice is unused.
+    fn measure_gp5(&mut self, fret: Option<i8>) -> &mut Self {
+        self.i32(1);
+        match fret {
+            // Beat flags, duration, string mask; note flags, type, fret, skip.
+            Some(f) => self.u8(0x00).i8(-2).u8(0x40).u8(0x20).u8(1).i8(f).u8(0),
+            // Status byte 0x02 = rest.
+            None => self.u8(0x40).u8(0x02).i8(-2).u8(0),
+        };
+        self.u8(0).u8(0); // beat trailer
+        self.i32(0) // second voice: no beats
     }
 }
 
@@ -244,6 +263,85 @@ fn gp3_fixture() {
 #[test]
 fn gp3_truncations_fail() {
     let bytes = gp3_file();
+    for len in 0..bytes.len() {
+        assert!(read(&bytes[..len]).is_err(), "prefix of {len} bytes parsed");
+    }
+}
+
+/// GP 5.10 as Guitar Pro itself writes it: the line-break byte that follows
+/// each measure of each track is a separator, so there is none after the
+/// last measure of the last track.
+fn gp510_file() -> Vec<u8> {
+    let mut b = B::default();
+    b.sb(b"FICHIER GUITAR PRO v5.10", 30);
+    b.sbi(b"Five");
+    for _ in 0..8 {
+        b.sbi(b"");
+    }
+    b.i32(0); // comment lines
+    b.i32(0); // lyrics track
+    for _ in 0..5 {
+        b.i32(0).si(b"");
+    }
+    b.zeros(49); // page setup
+    for _ in 0..11 {
+        b.sbi(b""); // header/footer lines, tempo name
+    }
+    b.i32(120).u8(0); // tempo, hide tempo
+    b.i8(0).zeros(3).u8(0); // key, octave
+    b.channels();
+    b.zeros(42); // musical directions, master reverb
+    b.i32(2).i32(2); // measures, tracks
+    // Measure headers: 4/4 (+ beam grouping), alternative, triplet feel;
+    // the second starts with a separator byte.
+    b.u8(0x01 | 0x02).i8(4).i8(4).zeros(4).u8(0).i8(0);
+    b.u8(0).u8(0).u8(0).i8(0);
+    // Tracks: in 5.10 only the first is preceded by a separator byte.
+    b.u8(0);
+    b.track(0, b"Guitar", GUITAR, 1).track_gp510_tail(0);
+    b.track(0, b"Bass", GUITAR, 3).track_gp510_tail(12);
+    b.u8(0);
+    // Measure 1 (line break requested on it), then measure 2 with no
+    // trailing line-break byte at the very end.
+    b.measure_gp5(Some(3)).u8(1);
+    b.measure_gp5(None).u8(0);
+    b.measure_gp5(Some(5)).u8(0);
+    b.measure_gp5(None);
+    b.0
+}
+
+#[test]
+fn gp510_fixture_without_final_line_break() {
+    let bytes = gp510_file();
+    assert_eq!(detect(&bytes), Some(GtpVersion::Gp510));
+    let song = read(&bytes).expect("gp510 fixture");
+
+    assert_eq!(song.info.name, "Five");
+    assert_eq!(song.headers.len(), 2);
+    assert!(song.headers[0].line_break);
+    assert!(!song.headers[1].line_break);
+    assert_eq!(song.headers[0].tempo, Tempo::quarter(120.0));
+
+    let guitar = &song.tracks[0];
+    let frets: Vec<u8> = guitar.measures.iter().map(|m| m.beats[0].voices[0].notes[0].fret).collect();
+    assert_eq!(frets, vec![3, 5]);
+    assert_eq!(guitar.measures[1].beats[0].start, song.headers[1].start);
+
+    let bass = &song.tracks[1];
+    assert_eq!(bass.measures.len(), 2);
+    assert!(bass.measures.iter().all(|m| m.clef == Clef::Bass && m.beats[0].voices[0].is_rest()));
+
+    // TuxGuitar (and write_gp5) also write the final byte: same song.
+    let mut with_final = bytes.clone();
+    with_final.push(0);
+    assert_eq!(read(&with_final).expect("with final line break"), song);
+}
+
+#[test]
+fn gp510_truncations_fail() {
+    // The fixture already ends without the optional final byte, so every
+    // shorter prefix cuts into required data.
+    let bytes = gp510_file();
     for len in 0..bytes.len() {
         assert!(read(&bytes[..len]).is_err(), "prefix of {len} bytes parsed");
     }

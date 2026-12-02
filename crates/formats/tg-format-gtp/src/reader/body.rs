@@ -28,8 +28,9 @@ impl Parser<'_> {
         let headers = self.song.headers.len();
         let tracks = self.song.tracks.len();
         // Every measure of every track needs at least its beat count(s);
-        // check before allocating anything per measure.
-        let min_measure = if self.gp5() { 9 } else { 4 };
+        // check before allocating anything per measure. (The GP5 line-break
+        // byte is not counted: the last one may be absent.)
+        let min_measure = if self.gp5() { 8 } else { 4 };
         self.c.check_count(headers.saturating_mul(tracks) as i64, usize::MAX, min_measure, "measure")?;
         for t in &mut self.song.tracks {
             t.measures.reserve(headers);
@@ -38,8 +39,11 @@ impl Parser<'_> {
             for ti in 0..tracks {
                 let m = self.measure(mi, ti)?;
                 self.song.tracks[ti].measures.push(m);
-                if self.gp5() && self.c.u8()? == 1 {
-                    self.song.headers[mi].line_break = true;
+                if self.gp5() {
+                    let last = mi + 1 == headers && ti + 1 == tracks;
+                    if self.line_break_gp5(last)? {
+                        self.song.headers[mi].line_break = true;
+                    }
                 }
             }
             // Like TuxGuitar, a tempo change anywhere in the measure applies
@@ -47,6 +51,18 @@ impl Parser<'_> {
             self.song.headers[mi].tempo = self.tempo;
         }
         Ok(())
+    }
+
+    /// The GP5 line-break byte after each measure of each track (0 none,
+    /// 1 line break, 2 break protection). Guitar Pro writes it *between*
+    /// measures: it omits it after the song's very last measure, where
+    /// TuxGuitar (and [`crate::write_gp5`]) still write one. So only that
+    /// final byte is optional, and only when the file ends there.
+    fn line_break_gp5(&mut self, last: bool) -> Result<bool> {
+        if last && self.c.remaining() == 0 {
+            return Ok(false);
+        }
+        Ok(self.c.u8()? == 1)
     }
 
     fn measure(&mut self, mi: usize, ti: usize) -> Result<Measure> {

@@ -10,8 +10,66 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use tg_midi::{BuildOptions, MidiMessage, Sequence, build};
-use tg_model::{Song, Tick};
-use tg_player::{CountIn, Output, Player, Status};
+use tg_model::{MeasureHeader, Song, Tick};
+use tg_player::{CountIn, Output, Player, SpeedRamp, Status, Trainer};
+
+/// What the transport loops: whole measures, or an exact span of score
+/// ticks inside them (a beat selection).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopRegion {
+    pub first: usize,
+    pub last: usize,
+    /// Absolute score ticks `[start, end)`; `None` = the whole measures.
+    pub span: Option<(Tick, Tick)>,
+}
+
+impl LoopRegion {
+    pub fn measures(first: usize, last: usize) -> Self {
+        LoopRegion { first: first.min(last), last: first.max(last), span: None }
+    }
+
+    /// Loop exactly `[start, end)` (score ticks).
+    pub fn ticks(song: &Song, start: Tick, end: Tick) -> Option<Self> {
+        if end <= start {
+            return None;
+        }
+        let first = song.header_index_at(start)?;
+        let last = song.header_index_at(end - 1)?;
+        Some(LoopRegion { first, last, span: Some((start, end)) })
+    }
+
+    fn measure_range(&self) -> (usize, usize) {
+        (self.first, self.last)
+    }
+
+    /// Where playback starts inside the loop.
+    fn start(&self, song: &Song) -> (usize, Tick) {
+        match self.span {
+            Some((a, _)) => (self.first, a),
+            None => (self.first, song.headers.get(self.first).map(|h| h.start).unwrap_or(0)),
+        }
+    }
+
+    fn contains(&self, measure: usize, tick: Tick) -> bool {
+        match self.span {
+            Some((a, b)) => (a..b).contains(&tick),
+            None => (self.first..=self.last).contains(&measure),
+        }
+    }
+}
+
+/// Loop points in seconds of `seq`, a sequence built for exactly the loop's
+/// measures (`BuildOptions::range`): all of it for whole measures, or the
+/// first occurrence of the tick span.
+fn loop_seconds(seq: &Sequence, headers: &[MeasureHeader], region: &LoopRegion) -> Option<(f64, f64)> {
+    let len = seq.length_seconds;
+    let Some((a, b)) = region.span else { return Some((0.0, len)) };
+    let start = seq.expanded_tick(headers, region.first, a, 0)?;
+    // the end is exclusive: locate its last tick, then step past it
+    let end = seq.expanded_tick(headers, region.last, b - 1, start)? + 1;
+    let (s, e) = (seq.tempo_map.seconds_at(start), seq.tempo_map.seconds_at(end).min(len));
+    (e > s).then_some((s, e))
+}
 
 struct BuildRequest {
     song: Arc<Song>,
@@ -44,7 +102,16 @@ pub struct Playback {
     pending: Option<Pending>,
     pub metronome: bool,
     pub count_in: bool,
-    pub loop_range: Option<(usize, usize)>,
+    pub loop_region: Option<LoopRegion>,
+    /// Loop the engine is currently set to (applied once its sequence is in).
+    applied_loop: Option<LoopRegion>,
+    /// Measure range of the sequence in the player.
+    built_range: Option<(usize, usize)>,
+    /// Speed ramp to run while a loop plays (`None` = trainer off).
+    ramp: Option<SpeedRamp>,
+    trainer: Option<Trainer>,
+    /// Speed chosen by the user, restored when the trainer stops.
+    manual_speed: f64,
     pub transpose: i8,
     pub last_build_ms: f64,
     last_request: Instant,
@@ -78,7 +145,12 @@ impl Playback {
             pending: None,
             metronome: false,
             count_in: false,
-            loop_range: None,
+            loop_region: None,
+            applied_loop: None,
+            built_range: None,
+            ramp: None,
+            trainer: None,
+            manual_speed: 1.0,
             transpose: 0,
             last_build_ms: 0.0,
             last_request: Instant::now(),
@@ -102,7 +174,8 @@ impl Playback {
 
     /// Ask for a rebuild if the song or options changed.
     pub fn sync(&mut self, song: &Arc<Song>, revision: u64) {
-        let key = (revision, self.loop_range, self.transpose);
+        let range = self.loop_region.map(|l| l.measure_range());
+        let key = (revision, range, self.transpose);
         if self.requested == Some(key) {
             return;
         }
@@ -112,15 +185,15 @@ impl Playback {
         }
         self.requested = Some(key);
         self.last_request = Instant::now();
-        let opts = BuildOptions { transpose: self.transpose, range: self.loop_range };
+        let opts = BuildOptions { transpose: self.transpose, range };
         let _ = self.tx.send(BuildRequest { song: song.clone(), opts, revision });
     }
 
     /// Per-frame housekeeping. Returns true if playback just ended.
     pub fn poll(&mut self, song: &Song) -> bool {
         while let Ok(r) = self.rx.try_recv() {
-            if r.opts_range != self.loop_range {
-                continue; // stale (loop toggled meanwhile)
+            if r.opts_range != self.loop_region.map(|l| l.measure_range()) {
+                continue; // stale (loop changed meanwhile)
             }
             self.last_build_ms = r.took.as_secs_f64() * 1000.0;
             // Continue at the same musical position in the new sequence.
@@ -131,18 +204,76 @@ impl Playback {
             });
             let fresh = self.built_revision == 0;
             self.built_revision = r.revision;
+            self.built_range = r.opts_range;
             self.player.set_sequence(r.seq, if fresh { Some(0.0) } else { pos });
-            self.apply_loop();
+            self.apply_loop(song);
             if let Some(Pending::Play { measure, tick }) = self.pending.take() {
                 self.start_at(song, measure, tick);
             }
         }
+        // A new span inside the same measures needs no rebuild, only new loop points.
+        if self.applied_loop != self.loop_region && self.built_range == self.loop_region.map(|l| l.measure_range()) {
+            self.apply_loop(song);
+        }
+        self.run_trainer();
         self.player.poll()
     }
 
-    fn apply_loop(&mut self) {
-        let len = self.player.sequence().length_seconds;
-        self.player.set_loop(self.loop_range.map(|_| (0.0, len)));
+    fn apply_loop(&mut self, song: &Song) {
+        let seconds = self.loop_region.and_then(|l| loop_seconds(self.player.sequence(), &song.headers, &l));
+        self.player.set_loop(seconds);
+        self.applied_loop = self.loop_region;
+        if self.loop_region.is_none() {
+            self.stop_trainer();
+        }
+    }
+
+    // ---------------------------------------------------------------- trainer
+
+    /// Turn the speed trainer on (with this ramp) or off. It runs while a
+    /// loop plays, starting from the ramp's first speed at each Play.
+    pub fn set_trainer(&mut self, ramp: Option<SpeedRamp>) {
+        if self.ramp == ramp {
+            return;
+        }
+        self.ramp = ramp;
+        self.stop_trainer();
+    }
+
+    /// The running trainer (loop count, current speed), if any.
+    pub fn trainer(&self) -> Option<&Trainer> {
+        self.trainer.as_ref()
+    }
+
+    /// Set the playback speed by hand (the trainer stops steering it).
+    pub fn set_manual_speed(&mut self, speed: f64) {
+        self.trainer = None;
+        self.manual_speed = speed;
+        self.player.set_speed(speed);
+    }
+
+    fn start_trainer(&mut self, song: &Song) {
+        let (Some(ramp), Some(region)) = (self.ramp, self.loop_region) else { return };
+        let base_bpm = song.headers.get(region.first).map(|h| h.tempo.quarter_bpm()).unwrap_or(120.0);
+        let mut t = Trainer::new(ramp, base_bpm);
+        t.observe(self.player.loop_passes()); // baseline
+        self.player.set_speed(t.speed());
+        self.trainer = Some(t);
+    }
+
+    fn stop_trainer(&mut self) {
+        if self.trainer.take().is_some() {
+            self.player.set_speed(self.manual_speed);
+        }
+    }
+
+    fn run_trainer(&mut self) {
+        let raw = self.player.loop_passes();
+        if let Some(t) = &mut self.trainer
+            && let Some(speed) = t.observe(raw)
+        {
+            self.player.set_speed(speed);
+        }
     }
 
     pub fn is_playing(&self) -> bool {
@@ -164,10 +295,13 @@ impl Playback {
 
     fn start_at(&mut self, song: &Song, measure: usize, tick: Tick) {
         let seq = self.player.sequence().clone();
-        let measure = match self.loop_range {
-            Some((a, b)) if measure < a || measure > b => a,
-            _ => measure,
+        // Outside the loop, start at its beginning; with the trainer, always,
+        // so the first pass is a whole one.
+        let (measure, tick) = match self.loop_region {
+            Some(l) if self.ramp.is_some() || !l.contains(measure, tick) => l.start(song),
+            _ => (measure, tick),
         };
+        self.start_trainer(song);
         let tick = if Some(measure) != song.header_index_at(tick) { song.headers.get(measure).map(|h| h.start).unwrap_or(0) } else { tick };
         let exp = seq.expanded_tick(&song.headers, measure, tick, 0).unwrap_or(0);
         let from = seq.tempo_map.seconds_at(exp);
@@ -184,9 +318,20 @@ impl Playback {
         self.player.pause();
     }
 
+    /// Stop (pause keeps the trainer's progress; stop ends it).
     pub fn stop(&mut self) {
         self.pending = None;
         self.player.stop();
+        self.stop_trainer();
+    }
+
+    /// Start the trainer over now if a loop is playing (after its settings
+    /// changed), otherwise at the next Play.
+    pub fn restart_trainer(&mut self, song: &Song) {
+        self.stop_trainer();
+        if self.player.is_playing() && self.loop_region.is_some() {
+            self.start_trainer(song);
+        }
     }
 
     pub fn set_metronome(&mut self, on: bool) {
@@ -248,5 +393,60 @@ impl Playback {
             self.player.send_now(MidiMessage::NoteOff { channel, key });
             self.preview = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tg_model::{QUARTER, WHOLE};
+
+    /// Two 4/4 measures at the default tempo (120 BPM: 2 s per measure).
+    fn song() -> Song {
+        let mut s = Song::new_default();
+        s.push_measure();
+        s
+    }
+
+    fn seq_for(song: &Song, region: &LoopRegion) -> Sequence {
+        build(song, &BuildOptions { transpose: 0, range: Some(region.measure_range()) })
+    }
+
+    fn approx(a: Option<(f64, f64)>, b: (f64, f64)) {
+        let a = a.expect("loop points");
+        assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6, "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn whole_measures_loop_the_whole_range_sequence() {
+        let s = song();
+        let r = LoopRegion::measures(1, 0);
+        assert_eq!((r.first, r.last), (0, 1));
+        approx(loop_seconds(&seq_for(&s, &r), &s.headers, &r), (0.0, 4.0));
+    }
+
+    #[test]
+    fn beat_span_loops_between_exact_times() {
+        let s = song();
+        // from beat 3 of measure 1 to the end of beat 1 of measure 2
+        let r = LoopRegion::ticks(&s, 2 * QUARTER, WHOLE + QUARTER).unwrap();
+        assert_eq!((r.first, r.last), (0, 1));
+        approx(loop_seconds(&seq_for(&s, &r), &s.headers, &r), (1.0, 2.5));
+        // a span inside measure 2 only: that sequence starts at measure 2
+        let r2 = LoopRegion::ticks(&s, WHOLE + QUARTER, WHOLE + 2 * QUARTER).unwrap();
+        assert_eq!((r2.first, r2.last), (1, 1));
+        approx(loop_seconds(&seq_for(&s, &r2), &s.headers, &r2), (0.5, 1.0));
+        assert!(LoopRegion::ticks(&s, QUARTER, QUARTER).is_none(), "empty span");
+    }
+
+    #[test]
+    fn playback_starts_inside_the_loop() {
+        let s = song();
+        let r = LoopRegion::ticks(&s, 2 * QUARTER, WHOLE + QUARTER).unwrap();
+        assert!(r.contains(0, 3 * QUARTER));
+        assert!(!r.contains(0, QUARTER), "before the span");
+        assert!(!r.contains(1, WHOLE + QUARTER), "end is exclusive");
+        assert_eq!(r.start(&s), (0, 2 * QUARTER));
+        assert_eq!(LoopRegion::measures(1, 1).start(&s), (1, WHOLE));
     }
 }

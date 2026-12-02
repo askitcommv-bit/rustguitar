@@ -1,15 +1,23 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod app;
+mod build_info;
 mod dialogs;
 mod document;
 mod editor;
 mod fonts;
+mod fret_notes;
+mod links;
 mod notation;
+mod notifications;
 mod panels;
 mod playback;
+mod product;
 mod score_view;
+mod services;
 mod settings;
+mod soundfont_window;
+mod ui_kit;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -19,7 +27,8 @@ fn main() -> eframe::Result {
     let open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("RustGuitar")
+            .with_title(build_info::window_title(None))
+            .with_icon(build_info::window_icon())
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([720.0, 480.0])
             .with_drag_and_drop(true),

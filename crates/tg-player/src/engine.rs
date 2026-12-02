@@ -294,6 +294,7 @@ impl Engine {
                     match self.loop_range {
                         Some((a, b)) if b - a > 0.05 => {
                             self.jump(a, t, emit);
+                            self.shared.loop_passes.fetch_add(1, Ordering::Release);
                         }
                         _ => {
                             self.playing = false;
@@ -446,6 +447,19 @@ mod tests {
         assert_eq!(ons.len(), 6);
         assert!((ons[2] - 1.0).abs() < 1e-9);
         assert!(e.is_playing());
+    }
+
+    #[test]
+    fn each_loop_wrap_counts_one_pass() {
+        let mut e = engine_with(&quarter_song());
+        assert_eq!(e.shared.loop_passes.load(Ordering::Acquire), 0);
+        e.apply(Command::SetLoop(Some((0.0, 1.0))), &mut |_, _| {});
+        e.apply(Command::Play { from: Some(0.0), count_in: None }, &mut |_, _| {});
+        collect(&mut e, 0.0137, 0.95);
+        assert_eq!(e.shared.loop_passes.load(Ordering::Acquire), 0, "first pass not finished yet");
+        collect(&mut e, 0.0137, 2.0);
+        assert_eq!(e.shared.loop_passes.load(Ordering::Acquire), 2, "wrapped at 1 s and 2 s");
+        assert_eq!(e.shared.finished.load(Ordering::Acquire), 0, "looping never finishes");
     }
 
     #[test]
