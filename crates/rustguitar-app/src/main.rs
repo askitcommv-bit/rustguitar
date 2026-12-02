@@ -7,6 +7,7 @@ mod document;
 mod editor;
 mod fonts;
 mod fret_notes;
+mod instrument_view;
 mod links;
 mod notation;
 mod notifications;

@@ -9,6 +9,7 @@ mod practice;
 use crate::dialogs::{self, Dialog, DialogResult};
 use crate::document::Document;
 use crate::editor::{Editor, Toggle};
+use crate::instrument_view::ViewKind;
 use crate::notifications::Notifications;
 use crate::panels::{self, PanelAction};
 use crate::playback::Playback;
@@ -46,6 +47,9 @@ pub struct App {
     chrome: chrome::ChromeState,
     /// Notes of the measure shown on the fretboard (cached per edit).
     fret_measure: crate::fret_notes::MeasureNotes,
+    /// Neck or keys per track, and the keyboard's key range (cached per edit).
+    view_choice: crate::instrument_view::ViewChoice,
+    key_range: crate::instrument_view::KeyRange,
     last_title: String,
     /// Smoothed CPU time of one UI pass (shown in the status bar).
     ui_ms: f32,
@@ -104,6 +108,8 @@ impl App {
             ),
             chrome: chrome::ChromeState::default(),
             fret_measure: Default::default(),
+            view_choice: Default::default(),
+            key_range: Default::default(),
             last_title: String::new(),
             ui_ms: 0.0,
             loop_seen_span: None,
@@ -158,6 +164,7 @@ impl App {
         self.editor.caret.clamp(&self.doc.song);
         self.editor.sync_duration(&self.doc.song);
         self.playback.update_tracks(&self.doc.song);
+        self.view_choice.clear();
     }
 
     fn open_path(&mut self, path: &Path) {
@@ -534,6 +541,14 @@ impl App {
                 let e = self.editor.set_fret(&mut self.doc, string, fret);
                 self.preview(e);
             }
+            PanelAction::Key(pitch) => {
+                let e = self.editor.enter_pitch(&mut self.doc, pitch);
+                self.preview(e);
+            }
+            PanelAction::InstrumentView(kind) => {
+                let t = self.editor.caret.track;
+                self.view_choice.set(&self.doc.song, t, kind);
+            }
             PanelAction::TrackMute(t, on) => {
                 self.doc.tweak(|s| s.tracks[t].mute = on);
                 self.playback.update_tracks(&self.doc.song);
@@ -639,6 +654,7 @@ impl App {
     }
 
     fn after_track_list_change(&mut self) {
+        self.view_choice.clear();
         self.editor.caret.clamp(&self.doc.song);
         self.playback.update_tracks(&self.doc.song);
     }
@@ -849,14 +865,18 @@ impl eframe::App for App {
             .inner;
         self.score.measure_preview(&ctx, &song, self.doc.revision, hovered_measure, self.settings.dark);
         if self.settings.show_fretboard && !song.track_is_percussion(self.editor.caret.track) {
-            let fret_h = song.tracks[self.editor.caret.track].strings.len() as f32 * 15.0 + 34.0;
-            egui::Panel::bottom("fretboard").resizable(false).exact_size(fret_h).frame(bar(12, 8)).show(ui, |ui| {
-                let c = self.editor.caret;
+            let c = self.editor.caret;
+            let kind = self.view_choice.get(&song, c.track);
+            let panel_h = match kind {
+                ViewKind::Neck => song.tracks[c.track].strings.len() as f32 * 15.0 + 34.0,
+                ViewKind::Keys => 112.0,
+            };
+            egui::Panel::bottom("instrument").resizable(false).exact_size(panel_h).frame(bar(12, 8)).show(ui, |ui| {
                 let track = &song.tracks[c.track];
-                // the whole measure (the playing one, else the caret's) stays on the neck, dimmed;
+                // the whole measure (the playing one, else the caret's) stays marked, dimmed;
                 // the caret's beat (stopped) or what sounds right now (playing) is lit
                 let measure = play.map(|p| p.0).unwrap_or(c.measure);
-                let in_measure = self.fret_measure.get(&song, self.doc.revision, c.track, measure);
+                let in_measure = self.fret_measure.get(&song, self.doc.revision, c.track, measure).to_vec();
                 let lit: Vec<(u8, u8)> = if play.is_some() {
                     let player = &self.playback.player;
                     crate::fret_notes::sounding_positions(player.sequence(), &song, c.track, self.playback.transpose, player.position())
@@ -865,8 +885,23 @@ impl eframe::App for App {
                         .map(|b| b.voices[c.voice].notes.iter().map(|n| (n.string, n.fret)).collect())
                         .unwrap_or_default()
                 };
-                let marks = panels::FretMarks { measure: in_measure, lit: &lit, playing: play.is_some() };
-                panels::fretboard(ui, track, &marks, c.string, &mut actions);
+                ui.horizontal_top(|ui| {
+                    panels::instrument_switch(ui, kind, &mut actions);
+                    ui.add_space(6.0);
+                    match kind {
+                        ViewKind::Neck => {
+                            let marks = panels::FretMarks { measure: &in_measure, lit: &lit, playing: play.is_some() };
+                            panels::fretboard(ui, track, &marks, c.string, &mut actions);
+                        }
+                        ViewKind::Keys => {
+                            let measure = crate::instrument_view::measure_pitches(track, &in_measure);
+                            let lit = crate::instrument_view::pitches(track, &lit);
+                            let range = self.key_range.get(&song, self.doc.revision, c.track);
+                            let marks = panels::KeyMarks { measure: &measure, lit: &lit, playing: play.is_some() };
+                            panels::keyboard(ui, range, &marks, &mut actions);
+                        }
+                    }
+                });
             });
         }
         if self.settings.show_inspector {

@@ -483,6 +483,23 @@ impl Editor {
         self.enter(doc, string, fret)
     }
 
+    /// Enter a pitch (from the piano keyboard): on the caret's string if it
+    /// can play it, otherwise on a free string with the lowest fret, so
+    /// clicking several keys builds a chord. A pitch already in the beat is
+    /// only previewed; one no string can reach does nothing.
+    pub fn enter_pitch(&mut self, doc: &mut Document, pitch: i32) -> Option<Entered> {
+        let c = self.caret;
+        let track = doc.song.tracks.get(c.track)?;
+        let voice = doc.song.beat(c.beat_ref()).map(|b| &b.voices[c.voice]);
+        let notes: Vec<&tg_model::Note> = voice.map(|v| v.notes.iter().collect()).unwrap_or_default();
+        if let Some(n) = notes.iter().find(|n| track.note_pitch(n) == pitch) {
+            return Some(Entered { track: c.track, string: n.string, fret: n.fret });
+        }
+        let occupied: Vec<u8> = notes.iter().map(|n| n.string).collect();
+        let (string, fret) = track.position_for_pitch(pitch, c.string, &occupied)?;
+        self.set_fret(doc, string, fret)
+    }
+
     /// Put a note at the caret. Entering into a rest first gives the beat
     /// the selected duration (the remainder becomes rests), like TuxGuitar.
     fn enter(&mut self, doc: &mut Document, string: u8, fret: u8) -> Option<Entered> {

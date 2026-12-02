@@ -28,13 +28,18 @@ fn main() {
     song.channels.push(Channel::new(1, 29)); // overdriven guitar
     song.channels.push(Channel::new(2, 33)); // finger bass
     song.channels.push(Channel::percussion(3));
+    song.channels.push(Channel::new(4, 0)); // acoustic grand piano
     let mut gtr = Track::new("Lead Guitar", 1, &tuning::GUITAR_STANDARD);
     gtr.color = Color::rgb(220, 50, 50);
     let mut bass = Track::new("Bass", 2, &tuning::BASS_4_STANDARD);
     bass.color = Color::rgb(50, 120, 220);
     let mut drums = Track::new("Drums", 3, &tuning::DRUMS);
     drums.color = Color::rgb(40, 160, 80);
-    song.tracks = vec![gtr, bass, drums];
+    // keyboard parts are stored on "strings" too; a wide tuning covers the hands
+    let mut keys = Track::new("Piano", 4, &[76, 69, 62, 55, 48, 41, 34]);
+    keys.color = Color::rgb(150, 60, 190);
+    keys.max_fret = 24;
+    song.tracks = vec![gtr, bass, drums, keys];
     for _ in 0..measures {
         song.headers.push(MeasureHeader::default());
         for t in &mut song.tracks {
@@ -85,6 +90,24 @@ fn main() {
         let bm = &mut song.tracks[1].measures[mi];
         for i in 0..4 {
             bm.beats.push(beat(s + i as Tick * QUARTER, NoteValue::Quarter, &[(4, r + if i == 3 { 2 } else { 0 })]));
+        }
+        // piano: a half-note triad in the right hand, the root an octave below;
+        // each pitch goes on the string the editor would pick for it
+        let roots_pitch = [52, 52, 55, 57, 52, 59, 57, 55];
+        let root = roots_pitch[mi % roots_pitch.len()];
+        let keys = song.tracks[3].clone();
+        let pm = &mut song.tracks[3].measures[mi];
+        for h in 0..2 {
+            let mut b = Beat::new(s + h as Tick * 2 * QUARTER);
+            let mut notes: Vec<Note> = Vec::new();
+            for p in [root - 12, root, root + 4, root + 7] {
+                let used: Vec<u8> = notes.iter().map(|n| n.string).collect();
+                if let Some((string, fret)) = keys.position_for_pitch(p, 1, &used) {
+                    notes.push(Note::new(string, fret));
+                }
+            }
+            b.voices[0] = Voice { duration: Duration::new(NoteValue::Half), notes, empty: false, ..Default::default() };
+            pm.beats.push(b);
         }
         // drums: kick/snare/hats
         let d = &mut song.tracks[2].measures[mi];

@@ -215,3 +215,22 @@ pub fn note_name(midi: i32) -> String {
 pub fn pitch_class(midi: i32) -> &'static str {
     NOTE_NAMES[midi.rem_euclid(12) as usize]
 }
+
+/// Instruments played on a fretted neck (guitars, basses, sitar, banjo,
+/// shamisen). Everything else is better shown on a keyboard.
+pub fn is_fretted(program: u8) -> bool {
+    matches!(program, 24..=39 | 104..=106)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fretted_instruments() {
+        assert!(super::is_fretted(25)); // steel guitar
+        assert!(super::is_fretted(33)); // finger bass
+        assert!(super::is_fretted(105)); // banjo
+        assert!(!super::is_fretted(0)); // piano
+        assert!(!super::is_fretted(19)); // church organ
+        assert!(!super::is_fretted(40)); // violin
+    }
+}

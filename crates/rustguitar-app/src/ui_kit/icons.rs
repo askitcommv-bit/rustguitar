@@ -21,6 +21,8 @@ pub enum Icon {
     Tab,
     Tracks,
     Fretboard,
+    /// Piano keyboard (the instrument panel's keys view).
+    Keys,
     Sidebar,
     Sun,
     Moon,
@@ -124,6 +126,16 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 line(&[(x, 3.0), (x, 13.0)]);
             }
             line(&[(1.5, 2.5), (1.5, 13.5)]);
+        }
+        Icon::Keys => {
+            line(&[(1.5, 3.0), (14.5, 3.0), (14.5, 13.0), (1.5, 13.0), (1.5, 3.0)]);
+            for x in [4.75, 8.0, 11.25] {
+                line(&[(x, 9.0), (x, 13.0)]);
+            }
+            for x in [4.75, 11.25] {
+                rrect(x - 1.2, 3.0, x + 1.2, 9.0, 0.3);
+            }
+            rrect(6.8, 3.0, 9.2, 9.0, 0.3);
         }
         Icon::Sidebar => {
             line(&[(2.0, 3.0), (14.0, 3.0), (14.0, 13.0), (2.0, 13.0), (2.0, 3.0)]);

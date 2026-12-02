@@ -16,7 +16,14 @@ pub enum PanelAction {
     Voice(usize),
     SelectTrack(usize),
     SelectMeasure(usize),
-    Fret { string: u8, fret: u8 },
+    Fret {
+        string: u8,
+        fret: u8,
+    },
+    /// A piano key was clicked: enter this (sounding) pitch at the caret.
+    Key(i32),
+    /// Show the track as a neck or as keys.
+    InstrumentView(crate::instrument_view::ViewKind),
     TrackMute(usize, bool),
     TrackSolo(usize, bool),
     ChannelVolume(u16, u8),
@@ -24,7 +31,10 @@ pub enum PanelAction {
     TrackProperties(usize),
     AddTrack,
     DuplicateTrack(usize),
-    MoveTrack { from: usize, to: usize },
+    MoveTrack {
+        from: usize,
+        to: usize,
+    },
     RemoveTrack(usize),
     InsertBeat,
     DeleteNote,
@@ -393,6 +403,126 @@ pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8
         let f = if p.x < nut_x { 0 } else { (((p.x - nut_x) / fw).floor() as usize + 1).min(frets) };
         out.push(PanelAction::Fret { string: s as u8 + 1, fret: f as u8 });
     }
+}
+
+/// What the keyboard marks, as sounding MIDI pitches.
+pub struct KeyMarks<'a> {
+    /// Every pitch of the current measure with how often it is played (dimmed).
+    pub measure: &'a [(i32, u16)],
+    /// Lit on top: the caret's beat when stopped, the sounding notes when playing.
+    pub lit: &'a [i32],
+    pub playing: bool,
+}
+
+const BLACK: [bool; 12] = [false, true, false, true, false, false, true, false, true, false, true, false];
+
+/// Piano keyboard over `range` (inclusive MIDI pitches, starting on a C):
+/// the measure's notes tinted, the lit ones in full colour; click a key to
+/// enter that note.
+pub fn keyboard(ui: &mut Ui, range: (i32, i32), marks: &KeyMarks, out: &mut Vec<PanelAction>) {
+    let t = Tokens::of(ui);
+    let (lo, hi) = range;
+    let whites: Vec<i32> = (lo..=hi).filter(|p| !BLACK[p.rem_euclid(12) as usize]).collect();
+    let w = ui.available_width();
+    let h = ui.available_height().max(40.0);
+    let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::click());
+    let r = resp.rect;
+    let ww = r.width() / whites.len().max(1) as f32;
+    let bw = ww * 0.62;
+    let bh = r.height() * 0.62;
+    let white_index = |p: i32| whites.iter().position(|&q| q == p);
+    let key_rect = |p: i32| -> Option<Rect> {
+        if BLACK[p.rem_euclid(12) as usize] {
+            let left = white_index(p - 1)?;
+            let x = r.min.x + (left + 1) as f32 * ww - bw / 2.0;
+            Some(Rect::from_min_size(pos2(x, r.min.y), vec2(bw, bh)))
+        } else {
+            let k = white_index(p)?;
+            Some(Rect::from_min_size(pos2(r.min.x + k as f32 * ww, r.min.y), vec2(ww, r.height())))
+        }
+    };
+    let count_of = |p: i32| marks.measure.iter().find(|(q, _)| *q == p).map(|(_, n)| *n);
+    let lit_color = if marks.playing { t.play } else { t.accent };
+    let border = if t.dark { Color32::from_gray(60) } else { Color32::from_gray(160) };
+    let (white_fill, black_fill) =
+        if t.dark { (Color32::from_gray(225), Color32::from_gray(22)) } else { (Color32::WHITE, Color32::from_gray(30)) };
+
+    let draw_key = |p: i32, black: bool| {
+        let Some(k) = key_rect(p) else { return };
+        let lit = marks.lit.contains(&p);
+        let count = count_of(p);
+        let base = if black { black_fill } else { white_fill };
+        let fill = if lit {
+            lit_color
+        } else if count.is_some() {
+            // tint: the measure's notes, dimmed
+            base.lerp_to_gamma(lit_color, if black { 0.45 } else { 0.28 })
+        } else {
+            base
+        };
+        let rounding = egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 };
+        painter.rect_filled(k, rounding, fill);
+        painter.rect_stroke(k, rounding, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+        let label_y = k.max.y - 9.0;
+        let text_on =
+            |fill: Color32| if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 380 { Color32::from_gray(40) } else { Color32::WHITE };
+        if lit || count.is_some() {
+            let name = tg_model::gm::pitch_class(p);
+            let size = if black { 8.5 } else { 10.0 };
+            painter.text(pos2(k.center().x, label_y), Align2::CENTER_CENTER, name, FontId::proportional(size), text_on(fill));
+            if let Some(n) = count.filter(|&n| n > 1) {
+                painter.text(
+                    pos2(k.center().x, label_y - 12.0),
+                    Align2::CENTER_CENTER,
+                    format!("×{n}"),
+                    FontId::proportional(8.0),
+                    text_on(fill),
+                );
+            }
+        } else if p % 12 == 0 && !black {
+            painter.text(
+                pos2(k.center().x, label_y),
+                Align2::CENTER_CENTER,
+                tg_model::gm::note_name(p),
+                FontId::proportional(9.0),
+                t.text_muted,
+            );
+        }
+    };
+    for &p in &whites {
+        draw_key(p, false);
+    }
+    for p in (lo..=hi).filter(|p| BLACK[p.rem_euclid(12) as usize]) {
+        draw_key(p, true);
+    }
+
+    if let Some(pos) = resp.interact_pointer_pos()
+        && resp.clicked()
+    {
+        // black keys sit on top, so test them first
+        let hit = (lo..=hi)
+            .filter(|p| BLACK[p.rem_euclid(12) as usize])
+            .find(|&p| key_rect(p).is_some_and(|k| k.contains(pos)))
+            .or_else(|| whites.iter().copied().find(|&p| key_rect(p).is_some_and(|k| k.contains(pos))));
+        if let Some(p) = hit {
+            out.push(PanelAction::Key(p));
+        }
+    }
+}
+
+/// Neck / Keys switch at the left edge of the instrument panel.
+pub fn instrument_switch(ui: &mut Ui, kind: crate::instrument_view::ViewKind, out: &mut Vec<PanelAction>) {
+    use crate::instrument_view::ViewKind;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+        for (k, icon, tip) in
+            [(ViewKind::Neck, Icon::Fretboard, "Show as a guitar neck"), (ViewKind::Keys, Icon::Keys, "Show as a piano keyboard")]
+        {
+            if widgets::icon_state_button(ui, icon, kind == k, tip).clicked() && kind != k {
+                out.push(PanelAction::InstrumentView(k));
+            }
+        }
+    });
 }
 
 /// Right-click menu of a track row.

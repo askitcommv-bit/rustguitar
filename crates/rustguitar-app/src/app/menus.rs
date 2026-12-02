@@ -293,7 +293,7 @@ impl App {
         ui.checkbox(&mut self.score.multi_track, "All tracks (multi-track)");
         ui.separator();
         ui.checkbox(&mut self.settings.show_inspector, "Edit panel");
-        ui.checkbox(&mut self.settings.show_fretboard, "Fretboard");
+        ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys)");
         ui.checkbox(&mut self.score.follow, "Follow playback");
         ui.horizontal(|ui| {
             ui.label("Zoom");

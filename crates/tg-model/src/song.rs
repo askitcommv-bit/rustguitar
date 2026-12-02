@@ -371,6 +371,24 @@ impl Track {
         self.strings.get((string as usize).checked_sub(1)?).map(|s| s.value)
     }
 
+    /// Where to play `pitch` (sounding, like [`Track::note_pitch`]): on
+    /// `prefer` if that string can reach it, otherwise on the free string
+    /// (not in `occupied`) with the lowest fret. `None` if no free string
+    /// reaches it within `max_fret`.
+    pub fn position_for_pitch(&self, pitch: i32, prefer: u8, occupied: &[u8]) -> Option<(u8, u8)> {
+        let fret_on = |string: u8| -> Option<u8> {
+            let open = self.string_value(string)? as i32 + self.offset as i32;
+            let fret = pitch - open;
+            (0..=self.max_fret as i32).contains(&fret).then_some(fret as u8)
+        };
+        if !occupied.contains(&prefer)
+            && let Some(f) = fret_on(prefer)
+        {
+            return Some((prefer, f));
+        }
+        (1..=self.strings.len() as u8).filter(|s| !occupied.contains(s)).filter_map(|s| fret_on(s).map(|f| (s, f))).min_by_key(|&(_, f)| f)
+    }
+
     /// Sounding MIDI pitch of a note (without playback transposition).
     pub fn note_pitch(&self, note: &Note) -> i32 {
         self.string_value(note.string).map(|v| v as i32).unwrap_or(0) + note.fret as i32 + self.offset as i32
@@ -629,6 +647,26 @@ pub fn fill_with_rests(m: &mut Measure, start: Tick, length: Tick) {
     for d in Duration::split(length) {
         m.beats.push(Beat::rest(pos, d));
         pos += d.ticks();
+    }
+}
+
+#[cfg(test)]
+mod pitch_position_tests {
+    use super::*;
+
+    #[test]
+    fn position_for_pitch_prefers_caret_string_then_lowest_fret() {
+        let t = Track::new("g", 1, &crate::tuning::GUITAR_STANDARD);
+        // E4 (64): open high E string
+        assert_eq!(t.position_for_pitch(64, 1, &[]), Some((1, 0)));
+        // preferred string 2 can play it at fret 5
+        assert_eq!(t.position_for_pitch(64, 2, &[]), Some((2, 5)));
+        // preferred string too high for A2 (45): lowest fret elsewhere = string 5 open
+        assert_eq!(t.position_for_pitch(45, 1, &[]), Some((5, 0)));
+        // string 5 occupied: E string fret 5
+        assert_eq!(t.position_for_pitch(45, 1, &[5]), Some((6, 5)));
+        // below the lowest string: impossible
+        assert_eq!(t.position_for_pitch(30, 1, &[]), None);
     }
 }
 
