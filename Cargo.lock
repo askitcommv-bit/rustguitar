@@ -1381,7 +1381,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "make-icon"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ico",
  "tiny-skia",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "rg-services"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "log",
  "serde",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "rustguitar"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "eframe",
  "egui",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-gpif"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-model",
@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-gtp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "tg-model",
  "thiserror 2.0.21",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-midi"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "tg-model",
  "thiserror 2.0.21",
@@ -2700,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-tg"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-model",
@@ -2710,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "tg-io"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "mimalloc",
  "tg-format-gpif",
@@ -2725,25 +2725,25 @@ dependencies = [
 
 [[package]]
 name = "tg-layout"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-midi"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-model"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "tg-player"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cpal",
  "log",

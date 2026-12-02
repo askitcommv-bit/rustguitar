@@ -896,9 +896,9 @@ impl eframe::App for App {
                         ViewKind::Keys => {
                             let measure = crate::instrument_view::measure_pitches(track, &in_measure);
                             let lit = crate::instrument_view::pitches(track, &lit);
-                            let range = self.key_range.get(&song, self.doc.revision, c.track);
+                            let track_range = self.key_range.get(&song, self.doc.revision, c.track);
                             let marks = panels::KeyMarks { measure: &measure, lit: &lit, playing: play.is_some() };
-                            panels::keyboard(ui, range, &marks, &mut actions);
+                            panels::keyboard(ui, track_range, &marks, &mut actions);
                         }
                     }
                 });

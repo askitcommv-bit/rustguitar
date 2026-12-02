@@ -98,6 +98,36 @@ pub fn key_range(song: &Song, track: usize) -> (i32, i32) {
     (lo.max(21), hi.min(108))
 }
 
+/// Lowest and highest key of a full 88-key piano.
+pub const PIANO: (i32, i32) = (21, 108);
+
+const BLACK_KEYS: [bool; 12] = [false, true, false, true, false, false, true, false, true, false, true, false];
+
+pub fn is_black(pitch: i32) -> bool {
+    BLACK_KEYS[pitch.rem_euclid(12) as usize]
+}
+
+/// Which keys to draw when `whites` white keys fit: the whole piano if it
+/// fits, otherwise a window of that many white keys centred on the track's
+/// range, or on `focus` (the current bar's notes) when the track's range is
+/// wider than the window. Starts and ends on white keys, inside the piano.
+pub fn visible_range(whites: usize, track: (i32, i32), focus: Option<(i32, i32)>) -> (i32, i32) {
+    let all: Vec<i32> = (PIANO.0..=PIANO.1).filter(|&p| !is_black(p)).collect();
+    if whites >= all.len() {
+        return PIANO;
+    }
+    let whites = whites.max(7);
+    let white_pos = |p: i32| all.iter().position(|&q| q >= p).unwrap_or(all.len() - 1) as i32;
+    let span = white_pos(track.1) - white_pos(track.0) + 1;
+    let (lo, hi) = match focus {
+        Some(f) if span > whites as i32 => f,
+        _ => track,
+    };
+    let center = (white_pos(lo) + white_pos(hi)) / 2;
+    let first = (center - whites as i32 / 2).clamp(0, all.len() as i32 - whites as i32) as usize;
+    (all[first], all[first + whites - 1])
+}
+
 /// [`key_range`] computed once per (revision, track).
 #[derive(Default)]
 pub struct KeyRange {
@@ -145,6 +175,25 @@ mod tests {
         let m = measure_pitches(&t, &[((1, 0), 1), ((2, 5), 2), ((6, 0), 1)]);
         assert_eq!(m, vec![(40, 1), (64, 3)]);
         assert_eq!(pitches(&t, &[(1, 0), (2, 5)]), vec![64]);
+    }
+
+    #[test]
+    fn whole_piano_when_it_fits_else_a_window_on_the_music() {
+        assert_eq!(visible_range(52, (48, 83), None), PIANO);
+        assert_eq!(visible_range(80, (48, 83), None), PIANO);
+        // 15 white keys centred on C3..B5 (21 whites): the middle two octaves and a bit
+        let (lo, hi) = visible_range(15, (48, 83), None);
+        assert!(!is_black(lo) && !is_black(hi));
+        assert_eq!((lo..=hi).filter(|&p| !is_black(p)).count(), 15);
+        assert!(lo > 48 && hi < 83 && (lo..=hi).contains(&65));
+        // a range wider than the window follows the focus (the current bar)
+        let (lo, hi) = visible_range(10, (24, 100), Some((84, 88)));
+        assert!((lo..=hi).contains(&84) && (lo..=hi).contains(&88));
+        // never past the ends of the piano
+        let (lo, _) = visible_range(10, (21, 30), None);
+        assert_eq!(lo, 21);
+        let (_, hi) = visible_range(10, (100, 108), None);
+        assert_eq!(hi, 108);
     }
 
     #[test]
