@@ -42,12 +42,20 @@ $head = (git rev-parse --short HEAD)
 if ($built.gitCommit -ne $head) { throw "$exe was built from $($built.gitCommit), but HEAD is $head. Rebuild, or check out $($built.gitCommit)." }
 
 # The repository and the tag
-gh repo view $repo --json name *> $null
-if ($LASTEXITCODE -ne 0) { throw "github.com/$repo doesn't exist yet (or gh isn't signed in): see the top of this script." }
-gh release view $tag --repo $repo *> $null
-if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists on ${repo}: bump the version for a new one." }
-git fetch --quiet origin
+# Probes whose failure is an answer, not an error: under Windows PowerShell 5.1 a native command
+# writing to stderr while $ErrorActionPreference is Stop aborts the script, so run them leniently.
+function Test-Native([scriptblock]$cmd) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & $cmd 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) } finally { $ErrorActionPreference = $prev }
+}
+
+if (-not (Test-Native { gh repo view $repo --json name })) { throw "github.com/$repo doesn't exist yet (or gh isn't signed in): see the top of this script." }
+if (Test-Native { gh release view $tag --repo $repo }) { throw "Release $tag already exists on ${repo}: bump the version for a new one." }
+$null = Test-Native { git fetch --quiet origin }
+$prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 $pushed = git branch -r --contains $head 2>$null
+$ErrorActionPreference = $prev
 if (-not $pushed) { throw "Commit $head isn't on GitHub yet: push it first, so the tag points at the code it was built from." }
 
 $ghArgs = @($tag, $exe, $sha, "--repo", $repo, "--target", (git rev-parse HEAD), "--title", "RustGuitar $version", "--notes-file", $notes)
