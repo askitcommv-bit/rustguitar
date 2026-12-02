@@ -1,0 +1,169 @@
+//! Open and save songs in every supported format.
+//!
+//! Formats are detected from the file *content* first and the extension
+//! second, so a mis-named file still opens (TuxGuitar trusted the extension
+//! and failed with an unhelpful error on e.g. a `.gp5` that was really GP4).
+
+use std::path::Path;
+use tg_model::Song;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    TuxGuitar,
+    Gp3To5,
+    Gpx,
+    Gp7,
+    Midi,
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::TuxGuitar => "TuxGuitar (.tg)",
+            Format::Gp3To5 => "Guitar Pro 3-5 (.gp3 .gp4 .gp5)",
+            Format::Gpx => "Guitar Pro 6 (.gpx)",
+            Format::Gp7 => "Guitar Pro 7/8 (.gp)",
+            Format::Midi => "MIDI (.mid)",
+        }
+    }
+}
+
+/// Extensions accepted by the open dialog.
+pub const OPEN_EXTENSIONS: &[&str] = &["tg", "gp", "gpx", "gp5", "gp4", "gp3", "mid", "midi"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveFormat {
+    TuxGuitar,
+    Gp5,
+    Midi,
+}
+
+impl SaveFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            SaveFormat::TuxGuitar => "tg",
+            SaveFormat::Gp5 => "gp5",
+            SaveFormat::Midi => "mid",
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<SaveFormat> {
+        match ext(path).as_str() {
+            "tg" => Some(SaveFormat::TuxGuitar),
+            "gp5" => Some(SaveFormat::Gp5),
+            "mid" | "midi" => Some(SaveFormat::Midi),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum IoError {
+    #[error("cannot read {0}: {1}")]
+    Fs(String, std::io::Error),
+    #[error("unrecognised file format")]
+    Unknown,
+    #[error(transparent)]
+    Tg(#[from] tg_format_tg::TgError),
+    #[error(transparent)]
+    Gtp(#[from] tg_format_gtp::GtpError),
+    #[error(transparent)]
+    Gpif(#[from] tg_format_gpif::GpifError),
+    #[error(transparent)]
+    Midi(#[from] tg_format_midi::MidiImportError),
+    #[error("saving as .{0} is not supported (use .tg, .gp5 or .mid)")]
+    UnsupportedSave(String),
+}
+
+fn ext(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Detect a format from content, falling back to the extension.
+pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Format> {
+    if tg_format_tg::is_tg(bytes) {
+        return Some(Format::TuxGuitar);
+    }
+    if tg_format_gtp::detect(bytes).is_some() {
+        return Some(Format::Gp3To5);
+    }
+    if tg_format_midi::is_midi(bytes) {
+        return Some(Format::Midi);
+    }
+    if bytes.starts_with(b"BCF") {
+        return Some(Format::Gpx);
+    }
+    if bytes.starts_with(b"PK") {
+        // zip: .tg and .gp are both zips; .tg was ruled out above
+        return Some(Format::Gp7);
+    }
+    match path.map(ext).as_deref() {
+        Some("gpx") => Some(Format::Gpx),
+        Some("gp") => Some(Format::Gp7),
+        _ => None,
+    }
+}
+
+pub fn read_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Song, IoError> {
+    let mut song = match detect(bytes, path).ok_or(IoError::Unknown)? {
+        Format::TuxGuitar => tg_format_tg::read(bytes)?,
+        Format::Gp3To5 => tg_format_gtp::read(bytes)?,
+        Format::Gpx | Format::Gp7 => tg_format_gpif::read(bytes)?,
+        Format::Midi => tg_format_midi::read(bytes)?,
+    };
+    // Defensive: whatever a reader produced, the editor and player get a
+    // consistent song.
+    song.normalize();
+    Ok(song)
+}
+
+pub fn open(path: &Path) -> Result<Song, IoError> {
+    let bytes = std::fs::read(path).map_err(|e| IoError::Fs(path.display().to_string(), e))?;
+    read_bytes(&bytes, Some(path))
+}
+
+pub fn write_bytes(song: &Song, format: SaveFormat) -> Result<Vec<u8>, IoError> {
+    Ok(match format {
+        SaveFormat::TuxGuitar => tg_format_tg::write(song)?,
+        SaveFormat::Gp5 => tg_format_gtp::write_gp5(song)?,
+        SaveFormat::Midi => tg_midi::smf::export(song, &tg_midi::BuildOptions::default()),
+    })
+}
+
+/// Save atomically: write to a temporary file next to the target, then
+/// rename, so a crash or full disk never destroys the previous version
+/// (TuxGuitar wrote in place).
+pub fn save(song: &Song, path: &Path) -> Result<(), IoError> {
+    let format = SaveFormat::from_path(path).ok_or_else(|| IoError::UnsupportedSave(ext(path)))?;
+    let bytes = write_bytes(song, format)?;
+    let tmp = path.with_extension(format!("{}.tmp", format.extension()));
+    let io = |e| IoError::Fs(path.display().to_string(), e);
+    std::fs::write(&tmp, &bytes).map_err(io)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io(e)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_through_every_writer() {
+        let mut song = Song::new_default();
+        song.set_note(tg_model::BeatRef { track: 0, measure: 0, beat: 0 }, 0, 1, 3);
+        for f in [SaveFormat::TuxGuitar, SaveFormat::Gp5, SaveFormat::Midi] {
+            let bytes = write_bytes(&song, f).unwrap();
+            let back = read_bytes(&bytes, None).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+            assert_eq!(back.tracks.len(), 1, "{f:?}");
+            let fret = back.tracks[0].measures[0].beats.iter().flat_map(|b| b.notes()).next().map(|n| n.fret);
+            assert!(fret.is_some(), "{f:?} lost the note");
+        }
+    }
+
+    #[test]
+    fn garbage_is_rejected() {
+        assert!(matches!(read_bytes(b"hello world", None), Err(IoError::Unknown)));
+    }
+}

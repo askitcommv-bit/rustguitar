@@ -1,0 +1,115 @@
+//! Writes demo songs used for manual testing and benchmarks:
+//!   cargo run -p tg-io --example make_demo -- <out_dir> [measures]
+//! Produces demo.tg, demo.gp5 and demo.mid (a guitar/bass/drums riff with
+//! effects, repeats and endings). With a large measure count it doubles as
+//! a stress test for layout and sequence building.
+
+use tg_model::*;
+
+fn beat(start: Tick, value: NoteValue, notes: &[(u8, u8)]) -> Beat {
+    let mut b = Beat::new(start);
+    b.voices[0] = Voice {
+        duration: Duration::new(value),
+        notes: notes.iter().map(|&(s, f)| Note::new(s, f)).collect(),
+        empty: false,
+        ..Default::default()
+    };
+    b
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let out = std::path::PathBuf::from(args.get(1).cloned().unwrap_or_else(|| ".".into()));
+    let measures: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(16);
+
+    let mut song = Song::empty();
+    song.info.name = "RustGuitar Demo".into();
+    song.info.artist = "RustGuitar".into();
+    song.channels.push(Channel::new(1, 29)); // overdriven guitar
+    song.channels.push(Channel::new(2, 33)); // finger bass
+    song.channels.push(Channel::percussion(3));
+    let mut gtr = Track::new("Lead Guitar", 1, &tuning::GUITAR_STANDARD);
+    gtr.color = Color::rgb(220, 50, 50);
+    let mut bass = Track::new("Bass", 2, &tuning::BASS_4_STANDARD);
+    bass.color = Color::rgb(50, 120, 220);
+    let mut drums = Track::new("Drums", 3, &tuning::DRUMS);
+    drums.color = Color::rgb(40, 160, 80);
+    song.tracks = vec![gtr, bass, drums];
+    for _ in 0..measures {
+        song.headers.push(MeasureHeader::default());
+        for t in &mut song.tracks {
+            t.measures.push(Measure::default());
+        }
+    }
+    for h in &mut song.headers {
+        h.tempo = Tempo::quarter(112.0);
+    }
+    song.headers[0].marker = Some(Marker { title: "Intro".into(), color: Color::RED });
+    if measures >= 8 {
+        song.headers[0].repeat_open = true;
+        song.headers[3].repeat_alternative = 1;
+        song.headers[3].repeat_close = 1;
+        song.headers[4].repeat_alternative = 2;
+        song.headers[5].marker = Some(Marker { title: "Verse".into(), color: Color::rgb(30, 120, 200) });
+    }
+    song.update_starts();
+
+    let e8 = NoteValue::Eighth.ticks();
+    for mi in 0..measures {
+        let s = song.headers[mi].start;
+        let roots = [0u8, 0, 3, 5, 0, 7, 5, 3];
+        let r = roots[mi % roots.len()];
+        // guitar: eighth-note riff with effects
+        let g = &mut song.tracks[0].measures[mi];
+        let riff = [(6, r), (6, r), (4, r + 2), (6, r), (3, r + 2), (6, r), (4, r + 2), (3, r + 4)];
+        for (i, &(st, f)) in riff.iter().enumerate() {
+            let mut b = beat(s + i as Tick * e8, NoteValue::Eighth, &[(st, f)]);
+            let n = &mut b.voices[0].notes[0];
+            match (mi % 4, i) {
+                (_, 0) => {
+                    // power chord on the downbeat
+                    b.voices[0].notes.push(Note::new(5, r + 2));
+                    b.voices[0].notes.iter_mut().for_each(|n| n.effect.palm_mute = true);
+                }
+                (1, 7) => n.effect.bend = Some(Bend::full()),
+                (2, 4) => n.effect.hammer = true,
+                (2, 5) => n.fret = r + 4,
+                (3, 6) => n.effect.slide = Some(Slide::Shift),
+                (3, 7) => n.effect.vibrato = true,
+                (_, 1) | (_, 5) => n.effect.palm_mute = true,
+                _ => {}
+            }
+            g.beats.push(b);
+        }
+        // bass: quarter notes
+        let bm = &mut song.tracks[1].measures[mi];
+        for i in 0..4 {
+            bm.beats.push(beat(s + i as Tick * QUARTER, NoteValue::Quarter, &[(4, r + if i == 3 { 2 } else { 0 })]));
+        }
+        // drums: kick/snare/hats
+        let d = &mut song.tracks[2].measures[mi];
+        for i in 0..8 {
+            let mut notes = vec![(1, 42)];
+            if i % 4 == 0 {
+                notes.push((5, 36));
+            }
+            if i % 4 == 2 {
+                notes.push((3, 38));
+            }
+            if i == 0 && mi % 4 == 0 {
+                notes[0] = (1, 49);
+            }
+            d.beats.push(beat(s + i as Tick * e8, NoteValue::Eighth, &notes));
+        }
+    }
+    song.normalize();
+
+    std::fs::create_dir_all(&out).expect("create out dir");
+    for (name, fmt) in
+        [("demo.tg", tg_io::SaveFormat::TuxGuitar), ("demo.gp5", tg_io::SaveFormat::Gp5), ("demo.mid", tg_io::SaveFormat::Midi)]
+    {
+        let bytes = tg_io::write_bytes(&song, fmt).expect("write");
+        std::fs::write(out.join(name), bytes).expect("save");
+        println!("wrote {}", out.join(name).display());
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "tg-midi"
+description = "Song to MIDI sequence conversion (effects, repeats, tempo map) and standard MIDI file export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true

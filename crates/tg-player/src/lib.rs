@@ -1,0 +1,243 @@
+//! Real-time playback.
+//!
+//! [`Player`] is the UI-side controller. It talks to the real-time side over
+//! a lock-free ring buffer and reads position/state from atomics, so the UI
+//! never blocks the audio thread and vice versa.
+
+mod command;
+mod engine;
+mod midiport;
+mod shared;
+mod synth;
+
+pub use command::{Command, CountIn};
+pub use engine::Engine;
+pub use midiport::list_ports;
+pub use shared::Shared;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use synth::{Link, SynthBackend, SynthCommand};
+use tg_midi::{MidiMessage, Sequence};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Output {
+    /// Built-in SoundFont synthesizer on the default audio device.
+    Synth { soundfont: PathBuf },
+    /// A system MIDI output port (`None` = first available).
+    MidiPort(Option<String>),
+}
+
+enum Backend {
+    Synth(SynthBackend),
+    // Held so the port thread lives as long as the backend is selected.
+    Port(#[allow(dead_code)] midiport::MidiPortBackend),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Loading(String),
+    Ready(String),
+    Error(String),
+}
+
+pub struct Player {
+    backend: Option<Backend>,
+    link: Option<Link>,
+    shared: Arc<Shared>,
+    seq: Arc<Sequence>,
+    speed: f64,
+    loading: Option<mpsc::Receiver<Result<Box<rustysynth::Synthesizer>, String>>>,
+    status: Status,
+    last_finished: u32,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Player {
+    /// A player with no output yet; call [`Player::open`].
+    pub fn new() -> Self {
+        Player {
+            backend: None,
+            link: None,
+            shared: Arc::new(Shared::new()),
+            seq: Arc::new(Sequence::default()),
+            speed: 1.0,
+            loading: None,
+            status: Status::Loading("No output".into()),
+            last_finished: 0,
+        }
+    }
+
+    /// Open an output. For the synth, the audio stream starts at once and the
+    /// SoundFont loads on a background thread; playback requested meanwhile
+    /// starts as soon as it is ready.
+    pub fn open(&mut self, output: &Output) {
+        let pos = self.position();
+        self.backend = None;
+        self.link = None;
+        self.loading = None;
+        self.shared = Arc::new(Shared::new());
+        match output {
+            Output::Synth { soundfont } => match SynthBackend::start(self.shared.clone()) {
+                Ok((backend, link)) => {
+                    let (tx, rx) = mpsc::channel();
+                    let path = soundfont.clone();
+                    let sr = backend.sample_rate;
+                    std::thread::Builder::new()
+                        .name("soundfont-loader".into())
+                        .spawn(move || {
+                            let _ = tx.send(SynthBackend::load_soundfont(&path, sr));
+                        })
+                        .ok();
+                    self.status = Status::Loading(format!(
+                        "Loading {} ...",
+                        soundfont.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+                    ));
+                    self.loading = Some(rx);
+                    self.backend = Some(Backend::Synth(backend));
+                    self.link = Some(link);
+                }
+                Err(e) => self.status = Status::Error(format!("Audio output: {e}")),
+            },
+            Output::MidiPort(name) => match midiport::MidiPortBackend::start(self.shared.clone(), name.as_deref()) {
+                Ok((backend, link)) => {
+                    self.status = Status::Ready(format!("MIDI: {}", backend.port_name));
+                    self.backend = Some(Backend::Port(backend));
+                    self.link = Some(link);
+                }
+                Err(e) => self.status = Status::Error(format!("MIDI output: {e}")),
+            },
+        }
+        // Re-send the current performance to the new backend.
+        let seq = self.seq.clone();
+        self.send(Command::SetSequence { seq, position: Some(pos) });
+        self.send(Command::SetSpeed(self.speed));
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// Call once per UI frame: finishes background loading and frees
+    /// memory retired by the real-time thread. Returns true if playback
+    /// reached the end since the last call.
+    pub fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.loading
+            && let Ok(result) = rx.try_recv()
+        {
+            self.loading = None;
+            match result {
+                Ok(synth) => {
+                    if let Some(Backend::Synth(b)) = &mut self.backend {
+                        let _ = b.synth_tx.push(SynthCommand::Install(synth));
+                        self.status = Status::Ready(format!("Synth: {}", b.device_name));
+                    }
+                }
+                Err(e) => self.status = Status::Error(format!("SoundFont: {e}")),
+            }
+        }
+        if let Some(link) = &mut self.link {
+            while let Ok(g) = link.garbage_rx.pop() {
+                drop(g);
+            }
+        }
+        let f = self.shared.finished.load(Ordering::Acquire);
+        let ended = f != self.last_finished;
+        self.last_finished = f;
+        ended
+    }
+
+    fn send(&mut self, cmd: Command) {
+        if let Some(link) = &mut self.link
+            && link.cmd_tx.push(cmd).is_err()
+        {
+            log::warn!("player command queue full; command dropped");
+        }
+    }
+
+    pub fn sequence(&self) -> &Arc<Sequence> {
+        &self.seq
+    }
+
+    /// Install a new performance, continuing at `position` (seconds in the new sequence).
+    pub fn set_sequence(&mut self, seq: Arc<Sequence>, position: Option<f64>) {
+        self.seq = seq.clone();
+        self.send(Command::SetSequence { seq, position });
+    }
+
+    pub fn play(&mut self, from: Option<f64>, count_in: Option<CountIn>) {
+        self.send(Command::Play { from, count_in });
+    }
+
+    pub fn pause(&mut self) {
+        self.send(Command::Pause);
+    }
+
+    pub fn stop(&mut self) {
+        self.send(Command::Stop);
+    }
+
+    pub fn seek(&mut self, seconds: f64) {
+        self.send(Command::Seek(seconds));
+    }
+
+    pub fn set_speed(&mut self, speed: f64) {
+        self.speed = speed;
+        self.send(Command::SetSpeed(speed));
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        self.send(Command::SetMetronome(on));
+    }
+
+    pub fn set_loop(&mut self, range: Option<(f64, f64)>) {
+        self.send(Command::SetLoop(range));
+    }
+
+    pub fn set_tracks(&mut self, enabled: Vec<bool>) {
+        self.send(Command::SetTracks(Arc::from(enabled)));
+    }
+
+    /// Send a message right away (note preview, live mixer changes).
+    pub fn send_now(&mut self, msg: MidiMessage) {
+        self.send(Command::Immediate(msg));
+    }
+
+    pub fn panic(&mut self) {
+        self.send(Command::Panic);
+    }
+
+    pub fn set_master_volume(&mut self, v: f32) {
+        if let Some(Backend::Synth(b)) = &mut self.backend {
+            let _ = b.synth_tx.push(SynthCommand::MasterVolume(v));
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.shared.is_playing()
+    }
+
+    pub fn is_counting_in(&self) -> bool {
+        self.shared.is_counting_in()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.shared.ready.load(Ordering::Acquire)
+    }
+
+    /// Smoothed, latency-corrected position in seconds.
+    pub fn position(&self) -> f64 {
+        self.shared.heard_position()
+    }
+}

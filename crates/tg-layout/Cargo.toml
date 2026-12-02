@@ -1,0 +1,9 @@
+[package]
+name = "tg-layout"
+description = "Score layout (systems, measure widths, beat positions, hit testing) independent of any GUI toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true

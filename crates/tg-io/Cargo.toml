@@ -1,0 +1,19 @@
+[package]
+name = "tg-io"
+description = "File format registry for RustGuitar: detects and dispatches to the format crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true
+tg-midi.workspace = true
+tg-format-gtp.workspace = true
+tg-format-gpif.workspace = true
+tg-format-tg.workspace = true
+tg-format-midi.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tg-layout.workspace = true
+mimalloc = { version = "0.1", default-features = false }

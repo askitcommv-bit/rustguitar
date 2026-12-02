@@ -1,0 +1,8 @@
+[package]
+name = "tg-model"
+description = "Song model for RustGuitar: tracks, measures, beats, notes and effects with exact (rounding-free) timing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

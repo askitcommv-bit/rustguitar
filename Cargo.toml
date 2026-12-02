@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tg-model",
+    "crates/tg-io",
+    "crates/formats/tg-format-gtp",
+    "crates/formats/tg-format-gpif",
+    "crates/formats/tg-format-tg",
+    "crates/formats/tg-format-midi",
+    "crates/tg-midi",
+    "crates/tg-player",
+    "crates/tg-layout",
+    "crates/rustguitar-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-2.1-or-later"
+repository = "https://github.com/helge17/tuxguitar"
+
+[workspace.dependencies]
+tg-model = { path = "crates/tg-model" }
+tg-io = { path = "crates/tg-io" }
+tg-midi = { path = "crates/tg-midi" }
+tg-player = { path = "crates/tg-player" }
+tg-layout = { path = "crates/tg-layout" }
+tg-format-gtp = { path = "crates/formats/tg-format-gtp" }
+tg-format-gpif = { path = "crates/formats/tg-format-gpif" }
+tg-format-tg = { path = "crates/formats/tg-format-tg" }
+tg-format-midi = { path = "crates/formats/tg-format-midi" }
+thiserror = "2"
+log = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# Keep the synthesizer and parsers fast even in debug builds,
+# so `cargo run` playback does not crackle.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.tg-midi]
+opt-level = 2
+[profile.dev.package.tg-player]
+opt-level = 2

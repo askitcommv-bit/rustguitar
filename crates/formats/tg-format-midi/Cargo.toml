@@ -1,0 +1,10 @@
+[package]
+name = "tg-format-midi"
+description = "Standard MIDI file (.mid) importer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true
+thiserror.workspace = true

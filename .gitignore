@@ -1,0 +1,4 @@
+/target
+/soundfont/*.sf2
+*.tmp
+/samples/big/
