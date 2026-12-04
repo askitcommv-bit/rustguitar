@@ -399,6 +399,24 @@ impl Playback {
         Some(beat_phase(h.time_signature.beat_length(), tick - h.start))
     }
 
+    /// The performance to export: the whole song, or just the loop
+    /// (`loop_only`, when a loop is set), with playback's transposition.
+    /// Returns the sequence and the seconds of it to render.
+    pub fn export_sequence(&self, song: &Song, loop_only: bool) -> Option<(Sequence, (f64, f64))> {
+        match (loop_only, self.loop_region) {
+            (true, Some(region)) => {
+                let seq = build(song, &BuildOptions { transpose: self.transpose, range: Some(region.measure_range()) });
+                let range = loop_seconds(&seq, &song.headers, &region)?;
+                Some((seq, range))
+            }
+            _ => {
+                let seq = build(song, &BuildOptions { transpose: self.transpose, range: None });
+                let len = seq.length_seconds;
+                Some((seq, (0.0, len)))
+            }
+        }
+    }
+
     /// Mute/solo resolution, applied live.
     pub fn update_tracks(&mut self, song: &Song) {
         let any_solo = song.tracks.iter().any(|t| t.solo);

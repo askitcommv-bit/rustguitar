@@ -6,7 +6,9 @@
 
 mod command;
 mod engine;
+pub mod export;
 mod midiport;
+pub mod offline;
 mod shared;
 mod synth;
 mod trainer;

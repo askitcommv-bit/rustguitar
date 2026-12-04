@@ -68,6 +68,7 @@ online features stay quiet. The state files live in the app's data folder (`%APP
 | `tg-pdf` | Minimal PDF writer: vector pages, subset-embedded TrueType text shaped like egui's (selectable and searchable) |
 | `tg-chords` | Chord naming, spelling, parsing, playable voicings for any tuning, fingering and barres |
 | `tg-tuner` | Microphone capture and pitch detection for the tuner |
+| `tg-audio` | WAV and FLAC writers (streaming, dithered, MD5-verified FLAC) |
 | `tg-io` | Format detection and dispatch, atomic saving |
 | `formats/tg-format-gtp` | Guitar Pro 3/4/5 reader, GP5 writer |
 | `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader |
@@ -94,7 +95,8 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
 * **View → All tracks** stacks every track's staff in each system. Measures share their widths and beats at the same tick line up across
   tracks (each measure is spaced on the union of its tracks' beat starts). Clicking a staff makes that track current.
 * **View → Horizontal scrolling** puts the whole score on one line at natural spacing, like Guitar Pro's horizontal view. The
-  wheel scrolls sideways (Shift+wheel too), playback keeps the cursor in the left part of the view, track names stay pinned at
+  wheel scrolls sideways (Shift+wheel too), playback either turns pages or keeps the cursor fixed in the centre or on the left while the score scrolls under it
+  (View → While playing), track names stay pinned at
   the left edge, and only the measures in view are drawn, so a 2000-bar song scrolls as smoothly as a short one.
 * **Measure preview:** rest the pointer on a cell of any track in the track list's measure grid, and that measure appears in a small
   card, drawn by the score renderer. It waits 350 ms, so sweeping across the grid draws nothing. It lays out only that one measure
@@ -119,6 +121,17 @@ The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `pa
 * The screen, the PDF and the printer draw through one painter (`tg-render`), so all three show exactly the same notation.
 * **File → Export → MusicXML** writes every track with a notation and a tab staff (string/fret, tuning, capo), drums as unpitched
   notes, chord symbols with frames, lyrics, repeats and endings, tuplets, two voices and the guitar techniques.
+
+## Audio export: stems and mix
+
+* **File → Export → Audio** renders the song with the built-in SoundFont synth: one file per track (stems), the full mix and
+  an optional click track, as WAV (16-bit, 24-bit or 32-bit float) or FLAC (16/24-bit, lossless, about half the size), at
+  44.1 or 48 kHz. Pick the tracks, the whole song or just the loop, and normal or the current practice speed.
+* Every file starts at the same moment and has the same length, so the stems line up in any DAW, and they sum to the mix
+  (the null test leaves only dither, below -120 dBFS). One gain for all files keeps the loudest below clipping, or brings it
+  to -1 dBFS when normalising.
+* The same engine as playback renders offline, one synth per stem in parallel: the 43-second demo exports 6 WAV files in
+  1.3 s. The FLAC encoder is part of the app (`tg-audio`), so no codec is downloaded or installed.
 
 ## Chords, lyrics and the tuner
 
@@ -216,7 +229,6 @@ TuxGuitar has about 268k lines of Java. These parts are not in RustGuitar yet:
 
 * SVG, LilyPond and ASCII export, and MusicXML import.
 * Power Tab (`.ptb`) and TablEdit (`.tef`) import.
-* Audio (WAV) export.
 * Paste-special options (TuxGuitar's measure "insert" mode, copying headers), and copying between files through the system clipboard
   (the clip stays inside the app).
 * Plugins, translations, and the Android app.

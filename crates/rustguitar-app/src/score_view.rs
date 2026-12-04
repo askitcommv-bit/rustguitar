@@ -47,6 +47,39 @@ struct LayoutKey {
     single_line: bool,
 }
 
+/// How the horizontal view follows playback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HorizontalFollow {
+    /// The cursor runs across the view, which jumps ahead near the right edge.
+    #[default]
+    Page,
+    /// The cursor stops in the middle and the score scrolls under it.
+    Center,
+    /// The cursor stops near the left edge and the score scrolls under it.
+    Left,
+}
+
+impl HorizontalFollow {
+    pub const ALL: [HorizontalFollow; 3] = [HorizontalFollow::Page, HorizontalFollow::Center, HorizontalFollow::Left];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HorizontalFollow::Page => "Turn pages",
+            HorizontalFollow::Center => "Cursor in the centre, score scrolls",
+            HorizontalFollow::Left => "Cursor on the left, score scrolls",
+        }
+    }
+
+    /// Where a scrolling cursor stays, as a fraction of the view width.
+    fn anchor(self) -> Option<f32> {
+        match self {
+            HorizontalFollow::Page => None,
+            HorizontalFollow::Center => Some(0.5),
+            HorizontalFollow::Left => Some(0.22),
+        }
+    }
+}
+
 pub struct ScoreView {
     cache: Option<(LayoutKey, Layout)>,
     pub zoom: f32,
@@ -56,6 +89,7 @@ pub struct ScoreView {
     pub chord_diagrams: bool,
     /// The whole score on one line, scrolling sideways.
     pub horizontal: bool,
+    pub horizontal_follow: HorizontalFollow,
     pub follow: bool,
     pub music_font: bool,
     /// Stack every track's staff in each system.
@@ -122,6 +156,7 @@ impl ScoreView {
             show_lyrics: true,
             chord_diagrams: false,
             horizontal: false,
+            horizontal_follow: HorizontalFollow::Page,
             follow: true,
             music_font,
             multi_track: false,
@@ -189,7 +224,18 @@ impl ScoreView {
             });
         }
         let content_w = if horizontal { layout.width.max(width) } else { width };
-        egui::ScrollArea::both().auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+        let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+        // Continuous follow: the cursor glides to its anchor, then stays there
+        // while the score moves under it (set every frame, so it is smooth).
+        let anchor = self.horizontal_follow.anchor().filter(|_| horizontal && follow && f.playing);
+        if let Some(frac) = anchor
+            && let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, f.caret.track, m, t))
+        {
+            let max = (content_w - width).max(0.0);
+            scroll = scroll.horizontal_scroll_offset((x - width * frac).clamp(0.0, max));
+        }
+        let continuous = anchor.is_some();
+        scroll.show_viewport(ui, |ui, viewport| {
             let (resp, painter) = ui.allocate_painter(vec2(content_w, layout.height.max(viewport.height())), Sense::click_and_drag());
             let origin = resp.rect.min;
             self.last_origin = Some(origin);
@@ -276,7 +322,9 @@ impl ScoreView {
             });
 
             // keep the playing line (or the caret after keyboard moves) in view
-            if f.playing && follow && horizontal {
+            if continuous {
+                // the scroll offset already follows the cursor
+            } else if f.playing && follow && horizontal {
                 // keep the cursor in the left part of the view, turning the page early
                 if let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, f.caret.track, m, t)) {
                     let vw = viewport.width();

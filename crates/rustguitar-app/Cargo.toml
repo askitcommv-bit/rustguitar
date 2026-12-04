@@ -18,6 +18,7 @@ tg-layout.workspace = true
 tg-render.workspace = true
 tg-chords.workspace = true
 tg-tuner.workspace = true
+tg-audio.workspace = true
 rg-services.workspace = true
 log.workspace = true
 # No "links" feature: `links.rs` opens hyperlinks through the OS (the feature pulls in url/idna/ICU, ~0.5 MB).

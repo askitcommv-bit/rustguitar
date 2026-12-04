@@ -17,6 +17,8 @@ pub struct Settings {
     pub chord_diagrams: bool,
     /// The score on one line, scrolling sideways.
     pub horizontal: bool,
+    /// How the horizontal view follows playback.
+    pub horizontal_follow: crate::score_view::HorizontalFollow,
     pub show_fretboard: bool,
     /// The edit panel (durations, effects...) on the left.
     pub show_inspector: bool,
@@ -33,6 +35,7 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     pub print: crate::print_window::PrintPrefs,
     pub tuner: crate::app::TunerPrefs,
+    pub audio_export: crate::app::AudioExportPrefs,
     pub last_dir: Option<PathBuf>,
 }
 
@@ -47,6 +50,7 @@ impl Default for Settings {
             show_lyrics: true,
             chord_diagrams: false,
             horizontal: false,
+            horizontal_follow: Default::default(),
             show_fretboard: true,
             show_inspector: true,
             trainer: TrainerSettings::default(),
@@ -60,6 +64,7 @@ impl Default for Settings {
             recent: Vec::new(),
             print: Default::default(),
             tuner: Default::default(),
+            audio_export: Default::default(),
             last_dir: None,
         }
     }

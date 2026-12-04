@@ -14,6 +14,7 @@ members = [
     "crates/tg-render",
     "crates/tg-chords",
     "crates/tg-tuner",
+    "crates/tg-audio",
     "crates/tg-pdf",
     "crates/rg-services",
     "crates/rustguitar-app",
@@ -21,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/helge17/tuxguitar"
@@ -40,6 +41,7 @@ tg-format-musicxml = { path = "crates/formats/tg-format-musicxml" }
 tg-render = { path = "crates/tg-render" }
 tg-chords = { path = "crates/tg-chords" }
 tg-tuner = { path = "crates/tg-tuner" }
+tg-audio = { path = "crates/tg-audio" }
 tg-pdf = { path = "crates/tg-pdf" }
 rg-services = { path = "crates/rg-services" }
 thiserror = "2"

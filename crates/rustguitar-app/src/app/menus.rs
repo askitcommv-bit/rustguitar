@@ -96,6 +96,10 @@ impl App {
             if item(ui, "Guitar Pro 5 (.gp5)", "") {
                 self.export("gp5", "Guitar Pro 5");
             }
+            if item(ui, "Audio: stems and mix (WAV, FLAC)…", "") {
+                self.open_audio_export();
+                ui.close();
+            }
             if item(ui, "MusicXML (.musicxml)", "") {
                 self.export("musicxml", "MusicXML");
             }
@@ -331,6 +335,15 @@ impl App {
         ui.checkbox(&mut self.score.multi_track, "All tracks (multi-track)");
         ui.checkbox(&mut self.score.horizontal, "Horizontal scrolling (one line)")
             .on_hover_text("The whole score on one line: the wheel scrolls sideways and playback follows across");
+        if self.score.horizontal {
+            // how playback follows on one line
+            ui.indent("horizontal_follow", |ui| {
+                ui.label(egui::RichText::new("While playing").small());
+                for mode in crate::score_view::HorizontalFollow::ALL {
+                    ui.radio_value(&mut self.score.horizontal_follow, mode, mode.label());
+                }
+            });
+        }
         ui.separator();
         ui.checkbox(&mut self.settings.show_inspector, "Edit panel");
         ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys)");

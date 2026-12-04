@@ -10,7 +10,7 @@ impl App {
         self.print.open(&self.doc.song, self.editor.caret.track, self.score.multi_track);
     }
 
-    fn doc_stem(&self) -> String {
+    pub(super) fn doc_stem(&self) -> String {
         self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| {
             if self.doc.song.info.name.trim().is_empty() { "song".into() } else { self.doc.song.info.name.trim().to_string() }
         })

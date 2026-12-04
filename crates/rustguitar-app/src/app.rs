@@ -2,6 +2,7 @@
 //! The window chrome (top bar, status bar) is in `app/chrome.rs`, the menu
 //! contents in `app/menus.rs`.
 
+mod audio_export;
 mod chords;
 mod chrome;
 mod lyrics;
@@ -10,6 +11,7 @@ mod practice;
 mod print;
 mod tuner;
 
+pub use audio_export::AudioExportPrefs;
 pub use tuner::TunerPrefs;
 
 use crate::dialogs::{self, Dialog, DialogResult};
@@ -67,6 +69,8 @@ pub struct App {
     /// In-score lyric field (Y) and the Lyrics panel (Shift+Y), `app/lyrics.rs`.
     lyric_typing: Option<lyrics::LyricTyping>,
     lyrics_panel: lyrics::LyricsPanel,
+    /// File > Export > Audio, `app/audio_export.rs`.
+    audio_export: audio_export::AudioExportWindow,
     /// Tools > Tuner (Ctrl+T), `app/tuner.rs`.
     tuner: tuner::TunerWindow,
     /// The chord editor (C), `app/chords.rs`.
@@ -99,6 +103,7 @@ impl App {
         score.show_lyrics = settings.show_lyrics;
         score.chord_diagrams = settings.chord_diagrams;
         score.horizontal = settings.horizontal;
+        score.horizontal_follow = settings.horizontal_follow;
         score.multi_track = settings.multi_track;
         score.follow = settings.follow;
 
@@ -143,6 +148,7 @@ impl App {
             printing: None,
             chord_editor: None,
             tuner: Default::default(),
+            audio_export: Default::default(),
             #[cfg(feature = "snapshot")]
             snapshot: crate::snapshot::Snapshot::from_env(),
         };
@@ -851,11 +857,15 @@ impl App {
                 "multi" => self.score.multi_track = true,
                 "diagrams" => self.score.chord_diagrams = true,
                 "horizontal" => self.score.horizontal = true,
+                "follow-center" => self.score.horizontal_follow = crate::score_view::HorizontalFollow::Center,
+                "follow-left" => self.score.horizontal_follow = crate::score_view::HorizontalFollow::Left,
+                "play" => self.toggle_play(),
                 "tab-only" => self.score.show_notation = false,
                 "lyrics-panel" => self.open_lyrics_panel(),
                 "print" => self.open_print(),
                 "chord" => self.open_chord_editor(),
                 "tuner" => self.toggle_tuner(),
+                "audio" => self.open_audio_export(),
                 a if a.starts_with("gdi-pdf:") => {
                     // print through "Microsoft Print to PDF" into a file, synchronously
                     self.open_print();
@@ -1054,6 +1064,7 @@ impl eframe::App for App {
         self.lyrics_panel(&ctx);
         self.chord_editor_window(&ctx);
         self.tuner_window(&ctx);
+        self.audio_export_window(&ctx);
         if let Some(a) =
             self.print.show(&ctx, &song, self.doc.revision, &mut self.settings.print, self.settings.dark, self.score.music_font)
         {
@@ -1102,6 +1113,7 @@ impl eframe::App for App {
         self.settings.show_lyrics = self.score.show_lyrics;
         self.settings.chord_diagrams = self.score.chord_diagrams;
         self.settings.horizontal = self.score.horizontal;
+        self.settings.horizontal_follow = self.score.horizontal_follow;
         self.settings.multi_track = self.score.multi_track;
         self.settings.follow = self.score.follow;
         self.settings.metronome = self.playback.metronome;

@@ -13,6 +13,8 @@ pub struct Snapshot {
     path: PathBuf,
     pub action: Option<String>,
     frames: u32,
+    /// Frame to capture (`RUSTGUITAR_SNAPSHOT_FRAMES`, default 40).
+    at: u32,
     requested: bool,
     saved: Arc<AtomicBool>,
 }
@@ -24,6 +26,7 @@ impl Snapshot {
             path: path.into(),
             action: std::env::var("RUSTGUITAR_SNAPSHOT_ACTION").ok(),
             frames: 0,
+            at: std::env::var("RUSTGUITAR_SNAPSHOT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(40).max(12),
             requested: false,
             saved: Arc::default(),
         })
@@ -35,7 +38,7 @@ impl Snapshot {
         ctx.request_repaint();
         if self.saved.load(Ordering::Acquire) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if self.frames == 40 && !self.requested {
+        } else if self.frames >= self.at && !self.requested {
             self.requested = true;
             let (path, saved) = (self.path.clone(), self.saved.clone());
             let callback = egui::ScreenshotCallback::new(move |image| {
