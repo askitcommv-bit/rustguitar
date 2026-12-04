@@ -76,6 +76,94 @@ pub(crate) struct AudioTracksState {
     measure_times: (u64, Vec<(f64, f64)>),
     /// A track was just imported: scroll the track list to it.
     reveal: bool,
+    /// The line-up view's centre (song time) and half width when stopped.
+    view: LineupView,
+}
+
+pub(crate) struct LineupView {
+    pub center: f64,
+    /// Seconds shown either side of the centre.
+    pub zoom: f64,
+}
+
+impl Default for LineupView {
+    fn default() -> Self {
+        LineupView { center: 0.0, zoom: 1.0 }
+    }
+}
+
+fn d_rate(t: &AudioTrack) -> f64 {
+    t.data.as_ref().map_or(48_000.0, |d| d.sample_rate as f64)
+}
+
+/// The recording's waveform around `center` (song time) with the song's
+/// beats and bars drawn over it, so a nudge visibly moves the audio
+/// against the grid. `grid`: (start, end, beats) of every bar.
+#[allow(clippy::too_many_arguments)]
+fn lineup_view(
+    ui: &mut egui::Ui,
+    d: &AudioData,
+    offset: f64,
+    center: f64,
+    half: f64,
+    grid: &[(f64, f64, u8)],
+    playhead: Option<f64>,
+    tk: &Tokens,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(420.0, 120.0), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, tk.control.gamma_multiply(0.6));
+    let (t0, t1) = (center - half, center + half);
+    let x_of = |t: f64| rect.min.x + ((t - t0) / (t1 - t0)) as f32 * rect.width();
+    let mid = rect.center().y;
+    // waveform: the loudest sample per pixel column
+    let rate = d.sample_rate as f64;
+    let frames = d.frames() as i64;
+    let cols = rect.width() as usize;
+    for c in 0..cols {
+        let ta = t0 + (t1 - t0) * c as f64 / cols as f64 - offset;
+        let tb = t0 + (t1 - t0) * (c + 1) as f64 / cols as f64 - offset;
+        let (a, b) = (((ta * rate) as i64).clamp(0, frames), ((tb * rate) as i64).clamp(0, frames));
+        if b <= a {
+            continue;
+        }
+        let peak = d.samples[a as usize * 2..b as usize * 2].iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
+        let h = (peak.sqrt() * (rect.height() * 0.45)).max(0.5);
+        let x = rect.min.x + c as f32 + 0.5;
+        p.line_segment([egui::pos2(x, mid - h), egui::pos2(x, mid + h)], egui::Stroke::new(1.0, tk.text_muted));
+    }
+    // beats and bars
+    for (m, &(a, b, beats)) in grid.iter().enumerate() {
+        if b < t0 || a > t1 {
+            continue;
+        }
+        for k in 0..beats {
+            let t = a + (b - a) * k as f64 / beats as f64;
+            if t < t0 || t > t1 {
+                continue;
+            }
+            let x = x_of(t);
+            let bar = k == 0;
+            let color = if bar { tk.accent } else { tk.accent.gamma_multiply(0.45) };
+            p.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], egui::Stroke::new(if bar { 1.6 } else { 1.0 }, color));
+            if bar {
+                p.text(
+                    egui::pos2(x + 3.0, rect.min.y + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    (m + 1).to_string(),
+                    egui::FontId::proportional(10.0),
+                    tk.accent,
+                );
+            }
+        }
+    }
+    if let Some(ph) = playhead {
+        let x = x_of(ph);
+        p.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], egui::Stroke::new(2.0, tk.play));
+    }
+    if playhead.is_some() {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The project file format (File > Save project).
@@ -520,9 +608,18 @@ impl App {
         let tk = Tokens::for_dark(self.settings.dark);
         let playing = self.playback.is_playing();
         let song_time = self.playback.player.position() + self.playback.audio_origin();
+        // beat grid of the song (first time through each bar)
+        let song = self.doc.song.clone();
+        if self.audio.measure_times.0 != self.doc.revision || self.audio.measure_times.1.len() != song.headers.len() {
+            self.audio.measure_times = (self.doc.revision, self.playback.measure_times(&song));
+        }
+        let grid: Vec<(f64, f64, u8)> =
+            self.audio.measure_times.1.iter().zip(&song.headers).map(|(&(a, b), h)| (a, b, h.time_signature.numerator.max(1))).collect();
+        let mut metronome = self.playback.metronome;
         let mut open = true;
         let mut changed = false;
         let mut remove = false;
+        let view = &mut self.audio.view;
         let t = &mut self.audio.tracks[i];
         egui::Window::new(format!("Audio track · {}", t.name))
             .id(egui::Id::unique("audio_track_window"))
@@ -530,53 +627,91 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.set_width(380.0);
+                ui.set_width(420.0);
                 ui.label(RichText::new(t.rec.path.display().to_string()).size(11.0).color(tk.text_muted));
                 if let Some(d) = &t.data {
                     ui.label(RichText::new(format!("{:.1} s · {} Hz", d.seconds(), d.sample_rate)).size(11.0).color(tk.text_muted));
                 }
                 crate::ui_kit::widgets::section(ui, "Volume");
                 changed |= ui.add(egui::Slider::new(&mut t.rec.volume, 0.0..=1.5).show_value(false)).changed();
+
                 crate::ui_kit::widgets::section(ui, "Line up with the tab");
+                // the waveform against the song's beats: every nudge shows at once
+                if let Some(d) = &t.data {
+                    let center = if playing { song_time } else { view.center };
+                    lineup_view(ui, d, t.rec.offset, center, view.zoom, &grid, playing.then_some(song_time), &tk);
+                }
                 ui.horizontal(|ui| {
                     ui.label("Starts at");
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut t.rec.offset)
-                                .speed(0.005)
+                                .speed(0.002)
                                 .range(-600.0..=600.0)
                                 .custom_formatter(|v, _| format!("{v:+.3} s")),
                         )
                         .on_hover_text("Song time where the audio file starts: negative skips an intro before bar 1")
                         .changed();
-                });
-                ui.horizontal(|ui| {
-                    for (label, d) in [("−100 ms", -0.1), ("−10 ms", -0.01), ("+10 ms", 0.01), ("+100 ms", 0.1)] {
-                        if ui.small_button(label).clicked() {
+                    ui.add_space(8.0);
+                    for (label, d) in [("−100", -0.1), ("−10", -0.01), ("+10", 0.01), ("+100", 0.1)] {
+                        if ui.small_button(label).on_hover_text(format!("{label} ms")).clicked() {
                             t.rec.offset += d;
                             changed = true;
                         }
                     }
+                    ui.label(RichText::new("ms").size(11.0).color(tk.text_muted));
                 });
-                ui.add_space(4.0);
-                let tap = ui
-                    .add_enabled(playing, egui::Button::new("Bar 1 is here"))
-                    .on_hover_text("Play from the start and press this the moment bar 1 begins in the recording");
-                if tap.clicked() {
-                    // the audio heard now should be bar 1 (song time 0)
-                    t.rec.offset -= song_time;
-                    changed = true;
-                }
-                if !playing {
+                ui.horizontal(|ui| {
+                    let tap = ui
+                        .add_enabled(playing, egui::Button::new("Bar 1 is here"))
+                        .on_hover_text("While it plays, press this the moment bar 1 begins in the recording");
+                    if tap.clicked() {
+                        // the audio heard now becomes bar 1 (song time 0)
+                        t.rec.offset -= song_time;
+                        changed = true;
+                    }
+                    // the first clear note (not a faint noise before the music)
+                    let first = t.source.as_ref().and_then(|s| {
+                        let loudest = s.onsets().iter().map(|o| o.strength).fold(0.0f32, f32::max);
+                        s.onsets().iter().find(|o| o.strength >= loudest * 0.25 && loudest > 0.0).map(|o| o.position / d_rate(t))
+                    });
+                    if ui
+                        .add_enabled(first.is_some(), egui::Button::new("First note on bar 1"))
+                        .on_hover_text("Line up the recording's first note with the first beat of bar 1")
+                        .clicked()
+                        && let Some(at) = first
+                    {
+                        t.rec.offset = -at;
+                        view.center = 0.0;
+                        changed = true;
+                    }
+                    ui.toggle_value(&mut metronome, "Click").on_hover_text("Hear the metronome against the recording");
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("View").size(11.0).color(tk.text_muted));
+                    if ui.small_button("Bar 1").clicked() {
+                        view.center = 0.0;
+                    }
+                    if ui.small_button("Zoom in").clicked() {
+                        view.zoom = (view.zoom * 0.5).max(0.125);
+                    }
+                    if ui.small_button("Zoom out").clicked() {
+                        view.zoom = (view.zoom * 2.0).min(8.0);
+                    }
                     ui.label(
-                        RichText::new("Press Play, then \"Bar 1 is here\" on the first beat of bar 1.").size(11.0).color(tk.text_muted),
+                        RichText::new(if playing { "follows the playhead" } else { "beat lines over the audio" })
+                            .size(11.0)
+                            .color(tk.text_muted),
                     );
-                }
+                });
                 ui.add_space(8.0);
                 if ui.button("Remove this audio track").clicked() {
                     remove = true;
                 }
             });
+        if metronome != self.playback.metronome {
+            self.playback.set_metronome(metronome);
+        }
         if changed {
             self.remember_audio();
         }

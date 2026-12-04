@@ -916,6 +916,11 @@ impl App {
                 "tuner" => self.toggle_tuner(),
                 "audio" => self.open_audio_export(),
                 "audio-solo" => self.edit_audio(0, |r| r.solo = true),
+                a if a.starts_with("audio-offset:") => {
+                    if let Ok(v) = a[13..].parse::<f64>() {
+                        self.edit_audio(0, |r| r.offset += v);
+                    }
+                }
                 a if a.starts_with("speed:") => {
                     if let Ok(v) = a[6..].parse::<f64>() {
                         self.playback.set_manual_speed(v);

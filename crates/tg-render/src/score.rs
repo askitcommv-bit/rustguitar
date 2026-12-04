@@ -521,19 +521,61 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Draw a music symbol by its ink: scaled to `height` (staff spaces) and
+    /// placed so the point `frac` of the way up its ink lands on `line_y`,
+    /// centred on `cx`. Positioning by the font's text box (as plain text is)
+    /// puts symbols like the G clef too low; this uses the glyph's real
+    /// shape, measured from the same font file the screen draws with.
+    /// Returns false when the font isn't available (callers fall back).
+    fn glyph_on(&self, s: &str, cx: f32, line_y: f32, frac: f32, height: f32, color: Color) -> bool {
+        let Some(fonts) = crate::fonts::FontSet::system() else { return false };
+        let face = &fonts.faces[fonts.chain(Font::Music)[0]].font;
+        if !s.chars().all(|c| face.has_char(c)) {
+            return false;
+        }
+        const S0: f32 = 100.0;
+        let Some(ink) = face.ink_bounds(s, S0) else { return false };
+        let ink_h = ink.max.y - ink.min.y;
+        if ink_h <= 0.0 {
+            return false;
+        }
+        let size = S0 * height * self.m.staff_gap / ink_h;
+        let k = size / S0;
+        // ink bottom so that `frac` of the ink sits below the line
+        let bottom = line_y + frac * ink_h * k;
+        let baseline = bottom - ink.max.y * k;
+        let left = cx - (ink.min.x + ink.max.x) / 2.0 * k;
+        let top = baseline - face.metrics().ascent * size;
+        self.canvas.text(self.p(left, top), Anchor::LEFT_TOP, s, Font::Music, size, color);
+        true
+    }
+
     fn clef(&self, x: f32, y: f32, clef: Clef) {
         let m = self.m;
         let ink = self.pal.ink;
         let z = self.z();
+        let cx = x + 10.0 * z;
+        // staff lines from the top: 0..=4
+        let line = |i: f32| y + m.notation_top + i * m.staff_gap;
         if self.music_font {
+            // the spiral of the G clef on the G line, the F clef's dots around
+            // the F line, the C clef's point on its C line (proportions of
+            // standard engraving)
+            let placed = match clef {
+                Clef::Treble => self.glyph_on("𝄞", cx, line(3.0), 0.37, 7.0, ink),
+                Clef::Bass => self.glyph_on("𝄢", cx, line(1.0), 0.55, 2.9, ink),
+                Clef::Alto => self.glyph_on("𝄡", cx, line(2.0), 0.5, 4.0, ink),
+                Clef::Tenor => self.glyph_on("𝄡", cx, line(1.0), 0.5, 4.0, ink),
+            };
+            if placed {
+                return;
+            }
             match clef {
-                Clef::Treble => {
-                    self.glyph(x + 10.0 * z, y + m.notation_top + 3.0 * m.staff_gap + 1.0, Anchor::CENTER_CENTER, "𝄞", 40.0, ink)
-                }
-                Clef::Bass => self.glyph(x + 10.0 * z, y + m.notation_top + 1.4 * m.staff_gap, Anchor::CENTER_CENTER, "𝄢", 30.0, ink),
+                Clef::Treble => self.glyph(cx, line(3.0) + 1.0, Anchor::CENTER_CENTER, "𝄞", 40.0, ink),
+                Clef::Bass => self.glyph(cx, line(1.4), Anchor::CENTER_CENTER, "𝄢", 30.0, ink),
                 Clef::Alto | Clef::Tenor => {
-                    let line = if clef == Clef::Alto { 2.0 } else { 1.0 };
-                    self.glyph(x + 10.0 * z, y + m.notation_top + line * m.staff_gap, Anchor::CENTER_CENTER, "𝄡", 30.0, ink)
+                    let l = if clef == Clef::Alto { 2.0 } else { 1.0 };
+                    self.glyph(cx, line(l), Anchor::CENTER_CENTER, "𝄡", 30.0, ink)
                 }
             }
         } else {
@@ -542,31 +584,33 @@ impl<'a> Ctx<'a> {
                 Clef::Bass => "F",
                 _ => "C",
             };
-            self.text(x + 10.0 * z, y + m.notation_top + 2.0 * m.staff_gap, Anchor::CENTER_CENTER, label, 22.0, ink);
+            self.text(cx, line(2.0), Anchor::CENTER_CENTER, label, 22.0, ink);
         }
     }
 
     fn key_signature(&self, mut x: f32, y: f32, key: i8, clef: Clef) -> f32 {
         let m = self.m;
         let bottom = notation::bottom_line_step(clef);
-        let (order, sym, base) = if key > 0 {
-            (notation::SHARP_ORDER, Accidental::Sharp, 4 * 7 + 6) // around the treble staff
-        } else {
-            (notation::FLAT_ORDER, Accidental::Flat, 4 * 7 + 3)
-        };
-        let shift = match clef {
-            Clef::Bass => -14,
-            Clef::Alto => -7,
-            Clef::Tenor => -9,
-            Clef::Treble => 0,
+        let sharps = key > 0;
+        let (order, sym) = if sharps { (notation::SHARP_ORDER, Accidental::Sharp) } else { (notation::FLAT_ORDER, Accidental::Flat) };
+        // Each accidental goes in the octave that keeps it inside a 7-step
+        // window ending at `top` (diatonic steps, C0 = 0): the standard
+        // engraving positions, e.g. treble sharps F5 C5 G5 D5 A4 E5 B4.
+        let top = match (clef, sharps) {
+            (Clef::Treble, true) => 39,  // G5
+            (Clef::Treble, false) => 37, // E5
+            (Clef::Bass, true) => 25,    // G3
+            (Clef::Bass, false) => 23,   // E3
+            (Clef::Alto, true) => 32,    // G4
+            (Clef::Alto, false) => 30,   // E4
+            (Clef::Tenor, _) => 30,      // E4 (tenor sharps start low: F3 C4 G3 …)
         };
         for &letter in order.iter().take(key.unsigned_abs() as usize) {
-            // put each accidental in the octave that keeps it on the staff
-            let mut step = (base + shift) / 7 * 7 + letter;
-            while step > base + shift {
+            let mut step = top / 7 * 7 + letter;
+            while step > top {
                 step -= 7;
             }
-            if step < base + shift - 5 {
+            while step < top - 6 {
                 step += 7;
             }
             let sy = y + m.staff_step_y(step - bottom);
@@ -576,12 +620,16 @@ impl<'a> Ctx<'a> {
         x + 4.0 * self.z()
     }
 
+    /// An accidental centred on its line or space (the flat by its bowl).
     fn accidental(&self, x: f32, y: f32, a: Accidental) {
-        let s = match a {
-            Accidental::Sharp => "♯",
-            Accidental::Flat => "♭",
-            Accidental::Natural => "♮",
+        let (s, frac, height) = match a {
+            Accidental::Sharp => ("♯", 0.5, 2.6),
+            Accidental::Flat => ("♭", 0.25, 2.3),
+            Accidental::Natural => ("♮", 0.5, 2.6),
         };
+        if self.music_font && self.glyph_on(s, x, y, frac, height, self.pal.ink) {
+            return;
+        }
         let dy = if a == Accidental::Flat { -2.0 * self.z() } else { 0.0 };
         self.glyph(x, y + dy, Anchor::CENTER_CENTER, s, 15.0, self.pal.ink);
     }
