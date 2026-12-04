@@ -1,8 +1,11 @@
 //! File > Print: the preview window's actions. "Export PDF…" writes the
-//! previewed pages to a file; "Print…" opens the system print dialog and
-//! prints them in the background (the window stays usable).
+//! previewed pages to a file. "Print…" opens the system print dialog and
+//! prints them in the background (the window stays usable) on Windows;
+//! elsewhere it opens the pages as a PDF in the desktop's viewer, whose
+//! print dialog (printer, copies, page range) does the printing.
 
 use super::App;
+#[cfg(windows)]
 use std::sync::Arc;
 
 impl App {
@@ -16,24 +19,28 @@ impl App {
         })
     }
 
-    pub(super) fn export_pdf(&mut self) {
+    /// The previewed pages as PDF bytes.
+    fn print_pdf(&mut self) -> (usize, Result<Vec<u8>, String>) {
         let song = self.doc.song.clone();
         let pages = self.print.pages(&song, self.doc.revision, &self.settings.print).clone();
-        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.doc_stem()));
-        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
         let info = tg_render::pdf::PdfInfo {
             title: song.info.name.clone(),
             author: song.info.artist.clone(),
             creator: format!("{} {}", crate::build_info::NAME, env!("CARGO_PKG_VERSION")),
         };
-        let result = tg_render::pdf::write_pdf(&pages, &song, self.score.music_font, &info)
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+        (pages.len(), tg_render::pdf::write_pdf(&pages, &song, self.score.music_font, &info))
+    }
+
+    pub(super) fn export_pdf(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.doc_stem()));
+        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        let (n, pdf) = self.print_pdf();
+        let result = pdf.and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match result {
             Ok(()) => {
-                let n = pages.len();
                 self.notify(format!("Saved {n} page{} to {}", if n == 1 { "" } else { "s" }, path.display()), false);
             }
             Err(e) => self.fail("Could not save the PDF", format!("{}\n\n{e}", path.display())),
@@ -66,9 +73,25 @@ impl App {
         self.notify("Printing…", false);
     }
 
+    /// Writes the pages to a PDF (named after the song, so the viewer's title and print queue
+    /// say what it is) and opens it in the desktop's PDF viewer. It goes in the user's own data
+    /// folder, not a fixed path in the shared /tmp, and is overwritten by the next print.
     #[cfg(not(windows))]
     pub(super) fn print_pages(&mut self) {
-        self.notify("Printing works on Windows; use Export PDF and print the file", false);
+        let dir = crate::product::data_dir().join("print");
+        let name: String = self.doc_stem().chars().map(|c| if c == '/' || c == '\0' || c.is_control() { '_' } else { c }).collect();
+        let path = dir.join(format!("{name}.pdf"));
+        let (n, pdf) = self.print_pdf();
+        let written =
+            pdf.and_then(|bytes| std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)).map_err(|e| e.to_string()));
+        let opened = written.and_then(|()| crate::links::open_file(&path));
+        match opened {
+            Ok(()) => self.notify(
+                format!("Opened {n} page{} in your PDF viewer: print from there", if n == 1 { "" } else { "s" }),
+                false,
+            ),
+            Err(e) => self.fail("Could not open the pages for printing", format!("{e}\n\nUse Export PDF… and print the file.")),
+        }
     }
 
     /// Report a finished background print job.

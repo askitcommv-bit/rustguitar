@@ -4,7 +4,8 @@
 //!
 //! * File > Import audio track… (or "+ Audio track" in the track list).
 //!   WAV opens directly; other formats need FFmpeg, which the app offers to
-//!   download the first time (`rg_services::ffmpeg`), so it ships no codecs.
+//!   download the first time on Windows, or takes from the system elsewhere
+//!   (`rg_services::ffmpeg`), so it ships no codecs.
 //! * Each track has a volume, mute and solo, and an offset that lines it up
 //!   with bar 1 (the track window has nudge buttons and "Bar 1 is here",
 //!   pressed while it plays).
@@ -505,19 +506,23 @@ impl App {
 
     // ---------------------------------------------------------------- windows
 
-    /// The FFmpeg offer and download progress.
+    /// The FFmpeg offer and download progress. Where FFmpeg isn't downloaded by the app
+    /// (Linux and other systems) it shows the system's install command and "Check again".
     pub(crate) fn ffmpeg_window(&mut self, ctx: &egui::Context) {
+        use rg_services::ffmpeg::{APPROX_MB, CAN_DOWNLOAD, SOURCE_URL, system_install_command};
         let Some(need) = self.audio.ffmpeg_prompt.clone() else { return };
         let tk = Tokens::for_dark(self.settings.dark);
         let mut open = true;
         let mut download = false;
         let mut browse = false;
+        let mut check_again = false;
         let mut cancel = false;
         let progress = self.audio.ffmpeg_job.as_ref().map(|j| j.progress());
         let what = match need {
             NeedsFfmpeg::Import(_) | NeedsFfmpeg::Restore => "This audio format is opened with FFmpeg",
             NeedsFfmpeg::Export => "MP3, AAC, OGG and Opus files are written with FFmpeg",
         };
+        let browse_label = if cfg!(windows) { "I have ffmpeg.exe…" } else { "I have FFmpeg elsewhere…" };
         egui::Window::new("FFmpeg")
             .id(egui::Id::unique("ffmpeg_window"))
             .open(&mut open)
@@ -528,20 +533,49 @@ impl App {
                 ui.set_width(400.0);
                 ui.label(RichText::new(what).size(15.0).strong());
                 ui.add_space(4.0);
-                ui.label(
-                    "RustGuitar keeps its download small and carries no audio codecs. FFmpeg, the free audio and video toolkit, \
-                     adds them. It is downloaded once and kept for next time.",
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "About {} MB, the LGPL build from {} (the Windows builds ffmpeg.org links to), checked against its published SHA-256.",
-                        rg_services::ffmpeg::APPROX_MB,
-                        rg_services::ffmpeg::SOURCE_URL
-                    ))
-                    .size(11.5)
-                    .color(tk.text_muted),
-                );
+                if CAN_DOWNLOAD {
+                    ui.label(
+                        "RustGuitar keeps its download small and carries no audio codecs. FFmpeg, the free audio and video toolkit, \
+                         adds them. It is downloaded once and kept for next time.",
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "About {APPROX_MB} MB, the LGPL build from {SOURCE_URL} (the Windows builds ffmpeg.org links to), checked against its published SHA-256."
+                        ))
+                        .size(11.5)
+                        .color(tk.text_muted),
+                    );
+                } else {
+                    ui.label(
+                        "RustGuitar carries no audio codecs. It uses FFmpeg, the free audio and video toolkit, from your system.",
+                    );
+                    ui.add_space(6.0);
+                    match system_install_command() {
+                        Some(cmd) => {
+                            ui.label("Install it with:");
+                            ui.horizontal(|ui| {
+                                egui::Frame::NONE
+                                    .fill(ui.visuals().extreme_bg_color)
+                                    .corner_radius(4)
+                                    .inner_margin(egui::Margin::symmetric(6, 3))
+                                    .show(ui, |ui| ui.add(egui::Label::new(RichText::new(cmd).monospace()).selectable(true)));
+                                if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
+                                    ui.ctx().copy_text(cmd.to_string());
+                                }
+                            });
+                        }
+                        None => {
+                            ui.label("Install the ffmpeg package with your system's package manager.");
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Then press Check again. RustGuitar finds the ffmpeg on your PATH; a copy anywhere else works too.")
+                            .size(11.5)
+                            .color(tk.text_muted),
+                    );
+                }
                 if let Some(e) = &self.audio.ffmpeg_error {
                     ui.add_space(4.0);
                     ui.label(RichText::new(e).color(tk.danger));
@@ -561,16 +595,22 @@ impl App {
                     egui::Sides::new().show(
                         ui,
                         |ui| {
-                            if ui.button("I have ffmpeg.exe…").clicked() {
+                            if ui.button(browse_label).clicked() {
                                 browse = true;
                             }
                         },
                         |ui| {
-                            let b = egui::Button::new(RichText::new(format!("Download FFmpeg ({} MB)", rg_services::ffmpeg::APPROX_MB)).color(Color32::WHITE).strong())
+                            let (label, width) =
+                                if CAN_DOWNLOAD { (format!("Download FFmpeg ({APPROX_MB} MB)"), 180.0) } else { ("Check again".to_string(), 110.0) };
+                            let b = egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
                                 .fill(tk.accent)
-                                .min_size(vec2(180.0, 28.0));
+                                .min_size(vec2(width, 28.0));
                             if ui.add(b).clicked() {
-                                download = true;
+                                if CAN_DOWNLOAD {
+                                    download = true;
+                                } else {
+                                    check_again = true;
+                                }
                             }
                             if ui.button("Not now").clicked() {
                                 cancel = true;
@@ -586,10 +626,26 @@ impl App {
             self.audio.ffmpeg_job =
                 Some(rg_services::ffmpeg::download(&crate::settings::Settings::local_data_dir(), &crate::product::user_agent(), waker));
         }
-        if browse && let Some(p) = rfd::FileDialog::new().set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"]).pick_file() {
-            self.settings.ffmpeg_path = Some(p);
-            if let Some(next) = self.audio.ffmpeg_prompt.take() {
-                self.continue_after_ffmpeg(next);
+        if check_again {
+            if self.ffmpeg().is_some() {
+                self.audio.ffmpeg_error = None;
+                if let Some(next) = self.audio.ffmpeg_prompt.take() {
+                    self.continue_after_ffmpeg(next);
+                }
+            } else {
+                self.audio.ffmpeg_error = Some("FFmpeg still isn't there: no ffmpeg program on your PATH.".into());
+            }
+        }
+        if browse {
+            let dialog = rfd::FileDialog::new();
+            let dialog =
+                if cfg!(windows) { dialog.set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"]) } else { dialog.set_title("Where is ffmpeg?") };
+            if let Some(p) = dialog.pick_file() {
+                self.settings.ffmpeg_path = Some(p);
+                self.audio.ffmpeg_error = None;
+                if let Some(next) = self.audio.ffmpeg_prompt.take() {
+                    self.continue_after_ffmpeg(next);
+                }
             }
         }
         if cancel || !open {

@@ -30,7 +30,9 @@ fn missing_device_is_reported_as_a_value_and_start_never_blocks() {
     }
     let e = TunerError::DeviceNotFound("X".into());
     assert!(e.to_string().contains("\"X\""));
-    assert_eq!(TunerError::AccessDenied.settings_uri(), Some("ms-settings:privacy-microphone"));
+    // the Windows Settings pages exist only on Windows
+    let expected = if cfg!(windows) { Some("ms-settings:privacy-microphone") } else { None };
+    assert_eq!(TunerError::AccessDenied.settings_uri(), expected);
     let t0 = Instant::now();
     drop(tuner);
     assert!(t0.elapsed() < Duration::from_millis(5), "drop blocked");

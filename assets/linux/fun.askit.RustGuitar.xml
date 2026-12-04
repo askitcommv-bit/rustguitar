@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The file types RustGuitar opens, for desktops that don't know them yet.
+     MIDI (audio/midi) is already known to every desktop. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-guitar-pro">
+    <comment>Guitar Pro tablature</comment>
+    <generic-icon name="audio-x-generic"/>
+    <glob pattern="*.gp3"/>
+    <glob pattern="*.gp4"/>
+    <glob pattern="*.gp5"/>
+    <glob pattern="*.gpx"/>
+    <!-- Guitar Pro 7/8 files are zip archives: the extension decides -->
+    <glob pattern="*.gp" weight="60"/>
+  </mime-type>
+  <mime-type type="application/x-tuxguitar">
+    <comment>TuxGuitar tablature</comment>
+    <generic-icon name="audio-x-generic"/>
+    <glob pattern="*.tg"/>
+  </mime-type>
+  <mime-type type="application/x-rustguitar-project">
+    <comment>RustGuitar project (tablature and audio tracks)</comment>
+    <sub-class-of type="application/json"/>
+    <generic-icon name="audio-x-generic"/>
+    <glob pattern="*.rgproj"/>
+  </mime-type>
+</mime-info>

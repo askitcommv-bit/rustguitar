@@ -561,8 +561,13 @@ fn malformed_songs_never_panic() {
 fn sample_files() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../samples");
     let mut files: Vec<std::path::PathBuf> = Vec::new();
+    // samples/big holds large local files that aren't in git: used when it's there
     for d in [dir.clone(), dir.join("big")] {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            assert!(d != dir, "the samples folder is missing");
+            continue;
+        };
+        for e in entries.flatten() {
             if e.path().is_file() {
                 files.push(e.path());
             }

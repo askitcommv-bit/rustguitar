@@ -7,6 +7,10 @@
 //!   and, when the release has one, its `.sha256`. Nothing is replaced unless all of that passes.
 //! - **Install** happens when the app exits ([`Updater::apply_on_exit`]): a hidden script waits
 //!   for the process to end, moves the new exe into place and restarts it if asked.
+//!
+//! Builds that can't replace themselves (Linux and other systems, built from source:
+//! [`UpdaterConfig::self_update`] is false) only check: they show the new version and its notes
+//! and leave downloading the source and rebuilding to the user.
 
 use crate::install::{self, Staged};
 use crate::release::{self, ReleaseInfo};
@@ -37,6 +41,9 @@ pub struct UpdaterConfig {
     pub repo_env_var: String,
     /// How release executables are named: `"RustGuitar-v"` for `RustGuitar-v0.1.2.exe`.
     pub exe_prefix: String,
+    /// Whether this build downloads and installs updates itself (the Windows release exe).
+    /// When false the updater only checks: releases need no exe and nothing is downloaded.
+    pub self_update: bool,
     pub user_agent: String,
     /// Where the last check's answer is cached; `None` disables the cache.
     pub cache_path: Option<PathBuf>,
@@ -197,6 +204,9 @@ impl Updater {
 
     /// Downloads and verifies the available release, then asks the app to restart.
     pub fn download_and_stage(&mut self) {
+        if !self.config.self_update {
+            return;
+        }
         let UpdateStatus::Available(info) = self.status() else { return };
         if self.busy.swap(true, Ordering::SeqCst) {
             return;
@@ -333,7 +343,7 @@ fn fetch_latest(repo: &str, config: &UpdaterConfig) -> Result<Option<ReleaseInfo
             Err("GitHub's limit on update checks was reached; please try again in an hour.".into())
         }
         s if !resp.is_success() => Err(format!("GitHub answered with HTTP {s}.")),
-        _ => release::parse_release(&resp.body, repo, &config.exe_prefix).map(Some),
+        _ => release::parse_release(&resp.body, repo, config.self_update.then_some(config.exe_prefix.as_str())).map(Some),
     }
 }
 
@@ -458,6 +468,7 @@ mod tests {
             default_repo: "owner/rustguitar".into(),
             repo_env_var: "RG_SERVICES_TEST_UNSET_REPO_VAR".into(),
             exe_prefix: "RustGuitar-v".into(),
+            self_update: true,
             user_agent: "RustGuitar/test".into(),
             cache_path: cache,
         }

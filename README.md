@@ -11,7 +11,102 @@ cargo run --release -p rustguitar -- samples\demo.gp5
 Put any `.sf2` SoundFont in `soundfont/` (next to the executable or the working directory), or pick one in **Player → Choose SoundFont**.
 Without one, RustGuitar plays through the first system MIDI port (on Windows, *Microsoft GS Wavetable Synth*).
 
-## Building a release
+On Linux, build it from source with one script: see [Building on Linux](#building-on-linux).
+
+## Building on Linux
+
+RustGuitar builds from source on any common Linux desktop (Ubuntu, Debian, Mint, Fedora, Arch, openSUSE and their relatives),
+under X11 or Wayland. The Windows release is a download; on Linux you build it yourself, which takes one script.
+
+**1. Install the build tools.** Rust 1.95 or newer from [rustup](https://rustup.rs) (distribution packages of Rust are
+usually older), plus a C compiler, pkg-config and the ALSA headers:
+
+| Distribution | Build packages |
+|---|---|
+| Debian, Ubuntu, Mint, Pop!_OS | `sudo apt install build-essential pkg-config libasound2-dev git` |
+| Fedora | `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git` |
+| Arch, Manjaro, EndeavourOS | `sudo pacman -S --needed base-devel alsa-lib git` |
+| openSUSE | `sudo zypper install gcc pkg-config alsa-devel git` |
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+**2. Get the source.**
+
+```sh
+git clone https://github.com/askitcommv-bit/rustguitar && cd rustguitar
+```
+
+**3. Build and install.**
+
+```sh
+scripts/build-linux.sh --install
+```
+
+The script checks your system first and, if something is missing, prints the install command for your distribution. Then it
+builds the release (a few minutes: the whole program is optimised at once) and installs it for you alone, without sudo:
+the program in `~/.local/bin/rustguitar`, a **RustGuitar** entry in your applications menu (under Multimedia / Sound & Video)
+with its icon, and "Open with RustGuitar" for `.gp`, `.gpx`, `.gp3`–`.gp5`, `.tg`, MIDI and `.rgproj` files.
+
+* `scripts/build-linux.sh` without `--install` only builds `target/release/rustguitar`.
+* `--check` only checks the system; `--uninstall` removes the install (your settings stay).
+* `--prefix /usr/local --no-build` installs a build system-wide (run that one with sudo, after building as yourself).
+* Plain cargo works too: `cargo build --release -p rustguitar`.
+
+**4. Launch it** from the applications menu (**RustGuitar**), or from a terminal:
+
+```sh
+rustguitar samples/demo.gp5
+```
+
+**Updating:** Help → Check for updates (and the status bar) says when a new version is out. Then run
+`git pull && scripts/build-linux.sh --install` again.
+
+### Recommended extras
+
+RustGuitar runs without these, and says what is missing when it matters. `scripts/build-linux.sh --check` lists what you
+have and prints one install command for the rest.
+
+| For | Debian / Ubuntu | Fedora | Arch |
+|---|---|---|---|
+| Online features: update check, SoundFont downloads, supporters' shout-outs | `curl` | `curl` | `curl` |
+| Opening links; printing (through your PDF viewer) | `xdg-utils` | `xdg-utils` | `xdg-utils` |
+| Clefs and rests drawn with a real music font (otherwise letters and simple shapes) | `fonts-noto-core` | `google-noto-music-fonts` | `noto-fonts` |
+| MP3, FLAC, AAC, OGG and Opus audio tracks and export (WAV needs nothing) | `ffmpeg` | `ffmpeg-free` | `ffmpeg` |
+| File dialogs (GNOME and KDE already have them) | `xdg-desktop-portal-gtk` or `zenity` | same | same |
+
+### How it differs from the Windows build
+
+* **Sound:** the built-in SoundFont synthesizer plays through ALSA, which PipeWire and PulseAudio also serve. Linux has no
+  built-in MIDI synthesizer like Windows', so pick a SoundFont on first run (**Player → Get SoundFonts…** downloads a free
+  one). SoundFonts installed by the system (`fluid-soundfont-gm`, `timgm6mb-soundfont`) in `/usr/share/sounds/sf2` or
+  `/usr/share/soundfonts` are found by themselves. Software synths such as FluidSynth and hardware synths show up as MIDI ports;
+  ALSA's silent *Midi Through* port is never chosen on its own.
+* **Online:** HTTPS goes through the system's `curl` (its certificates, and `https_proxy` / `no_proxy`), so there is still no
+  TLS library in the program.
+* **Updates:** the app checks GitHub and shows what's new, then gives the rebuild command (it doesn't replace itself).
+* **Printing:** File → Print → **Print…** opens the pages as a PDF in your PDF viewer, whose print dialog picks the printer,
+  copies and pages. **Export PDF…** is the same as on Windows.
+* **FFmpeg** is your system's (`ffmpeg` on the PATH, or a copy you choose); RustGuitar shows the install command when it needs it.
+* **Fonts:** text uses DejaVu Sans (or fontconfig's sans-serif). Clefs and rests use Noto Music, FreeSerif or Symbola, or any font
+  fontconfig finds with the musical symbols. Without one, clefs are letters, rests simple shapes and the duration buttons
+  fractions, and a one-time tip names the package to install.
+* **Where things are:** settings, SoundFonts and caches in `~/.local/share/rustguitar` (`$XDG_DATA_HOME/rustguitar`). The window
+  identifies itself as `fun.askit.RustGuitar` (Wayland app id, X11 class), the name of its menu entry and icon.
+
+### Troubleshooting
+
+* **No sound:** pick a SoundFont (Player menu). If the status bar reports an audio error, check that your sound server
+  provides ALSA (`pipewire-alsa` or `pulseaudio` with `libasound2-plugins`).
+* **Force X11 under Wayland:** `WAYLAND_DISPLAY= rustguitar`.
+* **File dialogs don't open:** install a desktop portal backend (`xdg-desktop-portal-gtk`) or `zenity`.
+* **Graphics:** it needs OpenGL 2 or GLES 2 (Mesa is enough, including its software renderer in virtual machines).
+* **WSL2 (Windows Subsystem for Linux):** it runs under WSLg, with sound through WSLg's PulseAudio. The stock WSL kernel has no
+  ALSA sequencer, so MIDI ports aren't available there (the built-in synth works).
+* `RUST_LOG=info rustguitar` prints diagnostics to the terminal, such as which font files it uses.
+
+## Building a Windows release
 
 Every build handed out has its own version. Bump `version` under `[workspace.package]` in `Cargo.toml` (patch number: 0.1.1, 0.1.2, …),
 commit, then:
@@ -52,8 +147,10 @@ page link, the supporters' shout-outs and the credits. A small welcome card asks
 closed. The shout-outs are fetched only when that window opens, cached (`supporters.json`) and shown from the cache at once next
 time; offline it shows the saved list with a note. The app never takes payment, it only opens the support page in the browser.
 
-HTTPS goes through Windows WinHTTP (system proxy, certificates and TLS), so no HTTP or TLS crate is built in; on other systems the
-online features stay quiet. The state files live in the app's data folder (`%APPDATA%\RustGuitar\data`). This is all in the
+HTTPS goes through the operating system, so no HTTP or TLS crate is built in: Windows WinHTTP (system proxy, certificates and
+TLS), and on Linux the `curl` program. Builds from source (Linux) only check for updates: they show what's new and the rebuild
+command instead of downloading. The state files live in the app's data folder (`%APPDATA%\RustGuitar\data`,
+`~/.local/share/rustguitar` on Linux). This is all in the
 `rg-services` crate (no GUI code); the windows are in `rustguitar-app/src/services/`.
 
 ## Workspace
@@ -76,7 +173,7 @@ online features stay quiet. The state files live in the app's data folder (`%APP
 | `formats/tg-format-tg` | TuxGuitar `.tg` 2.0 reader and writer |
 | `formats/tg-format-midi` | Standard MIDI file importer |
 | `formats/tg-format-musicxml` | MusicXML 4.0 exporter (notation and tab staves) |
-| `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs (WinHTTP, no GUI) |
+| `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs; FFmpeg and SoundFont downloads (HTTPS through WinHTTP or curl, no GUI) |
 | `rustguitar-app` | The egui desktop application |
 
 Every crate below the app is free of GUI code and has its own tests (`cargo test --workspace`, about 400 tests).
@@ -117,7 +214,8 @@ The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `pa
 * **File → Print** (Ctrl+P) shows the printed pages next to their options: which tracks (stacked in each system), notation, tab or
   both, lyrics, chord diagrams above the staff, a title block (title, artist, album, authors, tuning, tempo), the diagrams of every
   chord used on page 1, page numbers with a footer, A4 or Letter and the print size. The preview updates as you change them.
-* **Print…** opens the Windows print dialog (printer, copies, page range) and prints in the background through GDI. Text goes out as
+* **Print…** opens the Windows print dialog (printer, copies, page range) and prints in the background through GDI (on Linux it
+  opens the pages in your PDF viewer, which prints them). Text goes out as
   real glyph runs, so printouts are sharp at any resolution. A page larger than the paper is scaled to fit.
 * **Export PDF…** writes the same pages as a PDF with embedded font subsets: text can be selected and searched, and the footer credit
   is a link. A 2-page song takes about 20 ms.
@@ -151,6 +249,7 @@ The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `pa
 * **No codecs in the app:** WAV opens directly. MP3, FLAC, AAC/M4A, OGG and Opus open through FFmpeg, which RustGuitar
   offers to download the first time it is needed (the LGPL build from FFmpeg-Builds on GitHub, about 80 MB, checked against
   its published SHA-256 and kept in `%LOCALAPPDATA%\RustGuitar\ffmpeg`). An `ffmpeg.exe` you already have works too.
+  On Linux it uses the system's `ffmpeg` and shows the install command for your distribution when it's missing.
   The same FFmpeg adds MP3, AAC, OGG and Opus to File → Export → Audio.
 
 ## Chords, lyrics and the tuner
@@ -241,7 +340,7 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 
   None of this slowed the benchmarks above. Debug symbols (PDB) are archived next to each build in `dist\symbols\`, never shipped.
   SoundFonts are downloaded on demand, never bundled. Check before adding a dependency: an HTTP/TLS stack alone would add 2–3 MB.
-  The app already does HTTPS through Windows' WinHTTP (`rg-services`).
+  The app already does HTTPS through the operating system: WinHTTP on Windows, `curl` on Linux (`rg-services`).
 
 ## Not ported yet
 

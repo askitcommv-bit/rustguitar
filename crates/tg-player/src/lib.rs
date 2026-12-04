@@ -16,7 +16,7 @@ mod trainer;
 
 pub use command::{Command, CountIn};
 pub use engine::Engine;
-pub use midiport::{is_system_synth, list_ports, system_synth_port};
+pub use midiport::{is_loopback, is_system_synth, list_ports, system_synth_port};
 pub use mixer::{AudioClip, AudioSet};
 pub use shared::Shared;
 pub use trainer::{Amount, SpeedRamp, Trainer};
@@ -121,6 +121,8 @@ impl Player {
                     self.backend = Some(Backend::Port(backend));
                     self.link = Some(link);
                 }
+                // with no port asked for, the message says what to do instead (get a SoundFont)
+                Err(e) if name.is_none() => self.status = Status::Error(e),
                 Err(e) => self.status = Status::Error(format!("MIDI output: {e}")),
             },
         }

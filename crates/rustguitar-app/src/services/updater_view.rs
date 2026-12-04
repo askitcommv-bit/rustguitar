@@ -1,5 +1,6 @@
 //! The "Software update" window: version and repository, the current state in one card, and
-//! the buttons that move it along. Same layout and states as OpenRig's updater.
+//! the buttons that move it along. Same layout and states as OpenRig's updater. Builds that
+//! can't update themselves (from source, on Linux) show how to rebuild instead of a download.
 
 use super::{badge, card, primary_button};
 use crate::ui_kit::Tokens;
@@ -99,14 +100,18 @@ pub fn show(ctx: &egui::Context, updater: &Updater) -> Option<Action> {
                                 .size(13.5)
                                 .color(t.text),
                         );
-                        if info.sha256_url.is_some() {
+                        if cfg.self_update && info.sha256_url.is_some() {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| badge(ui, "SHA-256", t.success))
                                 .response
                                 .on_hover_text("The download is checked against the release's SHA-256 checksum");
                         }
                     });
-                    let size = if info.asset_size > 0 { format!(" · {}", megabytes(info.asset_size)) } else { String::new() };
-                    ui.label(RichText::new(format!("Download: {}{size}", info.asset_name)).size(11.5).color(t.text_muted));
+                    if cfg.self_update {
+                        let size = if info.asset_size > 0 { format!(" · {}", megabytes(info.asset_size)) } else { String::new() };
+                        ui.label(RichText::new(format!("Download: {}{size}", info.asset_name)).size(11.5).color(t.text_muted));
+                    } else {
+                        rebuild_hint(ui, t);
+                    }
                     ui.add_space(4.0);
                     ui.label(RichText::new("What's new").strong().size(11.5).color(t.text));
                     egui::Frame::NONE
@@ -169,6 +174,12 @@ pub fn show(ctx: &egui::Context, updater: &Updater) -> Option<Action> {
                 if ui.add(egui::Button::new("Close").min_size(Vec2::new(72.0, 28.0))).clicked() {
                     action = Some(Action::Close);
                 }
+                if !cfg.self_update && matches!(status, UpdateStatus::Available(_)) {
+                    if ui.add(primary_button(t, "Open release page").min_size(Vec2::new(136.0, 28.0))).on_hover_text(&page).clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(&page));
+                    }
+                    return;
+                }
                 let primary = match &status {
                     UpdateStatus::Available(_) => Some(("Download & restart", Action::DownloadAndRestart, 148.0)),
                     UpdateStatus::ReadyToRestart { .. } => Some(("Restart now", Action::RestartNow, 112.0)),
@@ -189,4 +200,21 @@ pub fn show(ctx: &egui::Context, updater: &Updater) -> Option<Action> {
         action = Some(Action::Close);
     }
     action
+}
+
+/// How a build from source updates: get the new source and build again, with the command
+/// ready to copy.
+fn rebuild_hint(ui: &mut egui::Ui, t: Tokens) {
+    ui.label(
+        RichText::new("This copy was built from source. To update, get the new source and build it again:").size(11.5).color(t.text_muted),
+    );
+    ui.horizontal(|ui| {
+        let cmd = crate::product::REBUILD_COMMAND;
+        egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(cmd).monospace().size(11.5).color(t.text)).selectable(true));
+        });
+        if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
+            ui.ctx().copy_text(cmd.to_string());
+        }
+    });
 }

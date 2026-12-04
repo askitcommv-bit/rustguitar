@@ -1,11 +1,17 @@
 //! FFmpeg on demand. RustGuitar ships no audio codecs; the first time the
-//! user imports an MP3/FLAC/AAC/OGG file or exports one, the app offers to
-//! download FFmpeg. This module finds an FFmpeg that is already there, or
-//! downloads the LGPL "shared" build from the FFmpeg-Builds project on
-//! GitHub (the Windows builds ffmpeg.org links to), checks it against the
-//! release's `checksums.sha256`, and keeps only `ffmpeg.exe` and its DLLs.
+//! user imports an MP3/FLAC/AAC/OGG file or exports one, the app needs FFmpeg.
+//! This module finds an FFmpeg that is already there, and:
 //!
-//! Everything runs on a background thread and reports through a [`Job`].
+//! - on Windows downloads the LGPL "shared" build from the FFmpeg-Builds
+//!   project on GitHub (the Windows builds ffmpeg.org links to), checks it
+//!   against the release's `checksums.sha256`, and keeps only `ffmpeg.exe`
+//!   and its DLLs. Everything runs on a background thread and reports
+//!   through a [`Job`].
+//! - elsewhere uses the system's FFmpeg, and [`system_install_command`] says
+//!   how to install it with the system's package manager.
+
+use crate::system::Distro;
+use std::sync::OnceLock;
 
 use crate::{Waker, http, release, sha256};
 use std::io::{Read, Write};
@@ -19,6 +25,27 @@ pub const REPO: &str = "FFmpeg-Builds/FFmpeg-Builds";
 pub const SOURCE_URL: &str = "https://github.com/FFmpeg-Builds/FFmpeg-Builds";
 /// Rough download size for the prompt (the LGPL shared build).
 pub const APPROX_MB: u32 = 80;
+
+/// Whether FFmpeg is downloaded by the app ([`download`]). Only on Windows: elsewhere it comes
+/// from the system's package manager ([`system_install_command`]).
+pub const CAN_DOWNLOAD: bool = cfg!(windows);
+
+/// The command that installs FFmpeg with this system's package manager
+/// (`sudo apt install ffmpeg`, …). `None` on Windows and on systems it doesn't know.
+pub fn system_install_command() -> Option<&'static str> {
+    static COMMAND: OnceLock<Option<String>> = OnceLock::new();
+    COMMAND.get_or_init(|| Distro::detect().map(install_command)).as_deref()
+}
+
+/// FFmpeg's package in `distro`'s repositories.
+pub fn install_command(distro: Distro) -> String {
+    distro.install(match distro {
+        // Fedora's own build (RPM Fusion's "ffmpeg" has more encoders)
+        Distro::Fedora => "ffmpeg-free",
+        Distro::Gentoo => "media-video/ffmpeg",
+        _ => "ffmpeg",
+    })
+}
 
 /// Where a downloaded FFmpeg lives under the app's data folder.
 pub fn install_dir(data_dir: &Path) -> PathBuf {
@@ -272,4 +299,12 @@ mod tests {
         assert_eq!(pick_asset(&names), Some(5));
         assert_eq!(pick_asset(&["ffmpeg-master-latest-win64-gpl.zip"]), None);
     }
+
+    #[test]
+    fn install_command_follows_the_distribution() {
+        assert_eq!(install_command(Distro::Debian), "sudo apt install ffmpeg");
+        assert_eq!(install_command(Distro::Fedora), "sudo dnf install ffmpeg-free");
+        assert_eq!(install_command(Distro::Arch), "sudo pacman -S ffmpeg");
+    }
+
 }

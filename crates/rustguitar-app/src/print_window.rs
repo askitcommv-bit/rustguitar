@@ -151,7 +151,12 @@ impl PrintWindow {
         ui.horizontal(|ui| {
             let print =
                 egui::Button::new(RichText::new("Print…").color(Color32::WHITE).strong()).fill(tk.accent).min_size(vec2(110.0, 30.0));
-            if ui.add(print).clicked() {
+            let tip = if cfg!(windows) {
+                "Choose a printer and print these pages"
+            } else {
+                "Open these pages in your PDF viewer and print from there (printer, copies, page range)"
+            };
+            if ui.add(print).on_hover_text(tip).clicked() {
                 action = Some(PrintAction::Print);
             }
             if ui.add(egui::Button::new("Export PDF…").min_size(vec2(110.0, 30.0))).clicked() {

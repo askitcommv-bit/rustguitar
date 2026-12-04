@@ -85,7 +85,8 @@ impl Toggle {
         (Toggle::Vibrato, "~", "Vibrato (V)"),
         (Toggle::Hammer, "H/P", "Hammer-on / pull-off (H)"),
         (Toggle::Slide, "/", "Slide to next note (S)"),
-        (Toggle::Bend, "⤴", "Bend: full (B)"),
+        // ⤴ is in Segoe UI Symbol but not in the fonts Linux has (DejaVu); ↗ is in both
+        (Toggle::Bend, if cfg!(windows) { "⤴" } else { "↗" }, "Bend: full (B)"),
         (Toggle::TremoloBar, "w/b", "Whammy bar dip (W)"),
         (Toggle::NaturalHarmonic, "◇", "Natural harmonic (N)"),
         (Toggle::Grace, "gr", "Grace note (two frets below)"),

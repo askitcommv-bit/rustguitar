@@ -33,6 +33,7 @@ fn main() {
         default_repo: repo.clone(),
         repo_env_var: "UPDATE_SMOKE_REPO".into(),
         exe_prefix: prefix.clone(),
+        self_update: true,
         user_agent: "RustGuitar-update-smoke".into(),
         cache_path: None,
     };

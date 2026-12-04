@@ -65,6 +65,11 @@ impl Services {
         }
     }
 
+    /// The one-time welcome card is still to be closed (other corner cards wait for it).
+    pub fn welcome_pending(&self) -> bool {
+        !self.support.prompt_seen()
+    }
+
     /// While one of these windows is open, the editor's keyboard shortcuts stay off.
     pub fn is_modal_open(&self) -> bool {
         self.updater_open || self.support_open

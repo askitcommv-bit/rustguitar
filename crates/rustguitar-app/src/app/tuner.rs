@@ -234,8 +234,13 @@ impl App {
                     }
                     Status::Listening => {
                         if reading.digital_silence && !reading.signal_seen {
-                            ui.label(RichText::new("No sound arrives. The microphone may be muted or blocked for apps.").color(tk.danger));
-                            if ui.button("Open microphone settings").clicked() {
+                            let why = if cfg!(windows) {
+                                "No sound arrives. The microphone may be muted or blocked for apps."
+                            } else {
+                                "No sound arrives. The input may be muted in your sound settings."
+                            };
+                            ui.label(RichText::new(why).color(tk.danger));
+                            if cfg!(windows) && ui.button("Open microphone settings").clicked() {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(tg_tuner::MIC_PRIVACY_SETTINGS_URI));
                             }
                         }

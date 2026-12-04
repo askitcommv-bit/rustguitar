@@ -58,17 +58,20 @@ pub fn palette(ui: &mut Ui, song: &Song, editor: &Editor, out: &mut Vec<PanelAct
     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
 
     widgets::section(ui, "Duration");
+    // without a music font (some Linux installs) the note symbols become fractions
+    let symbols = fonts::music_complete();
     ui.horizontal_wrapped(|ui| {
-        for (v, glyph, name) in [
-            (NoteValue::Whole, "𝅝", "Whole"),
-            (NoteValue::Half, "𝅗𝅥", "Half"),
-            (NoteValue::Quarter, "♩", "Quarter"),
-            (NoteValue::Eighth, "♪", "Eighth"),
-            (NoteValue::Sixteenth, "𝅘𝅥𝅯", "Sixteenth"),
-            (NoteValue::ThirtySecond, "𝅘𝅥𝅰", "32nd"),
-            (NoteValue::SixtyFourth, "𝅘𝅥𝅱", "64th"),
+        for (v, glyph, fraction, name) in [
+            (NoteValue::Whole, "𝅝", "1", "Whole"),
+            (NoteValue::Half, "𝅗𝅥", "½", "Half"),
+            (NoteValue::Quarter, "♩", "♩", "Quarter"),
+            (NoteValue::Eighth, "♪", "♪", "Eighth"),
+            (NoteValue::Sixteenth, "𝅘𝅥𝅯", "16", "Sixteenth"),
+            (NoteValue::ThirtySecond, "𝅘𝅥𝅰", "32", "32nd"),
+            (NoteValue::SixtyFourth, "𝅘𝅥𝅱", "64", "64th"),
         ] {
-            if widgets::glyph_chip(ui, glyph, fonts::music(17.0), d.value == v, &format!("{name} note  (+ / − to change)")).clicked() {
+            let (label, font) = if symbols { (glyph, fonts::music(17.0)) } else { (fraction, egui::FontId::proportional(14.0)) };
+            if widgets::glyph_chip(ui, label, font, d.value == v, &format!("{name} note  (+ / − to change)")).clicked() {
                 out.push(PanelAction::Duration(Duration { value: v, ..d }));
             }
         }

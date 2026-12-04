@@ -1,5 +1,5 @@
-//! Reading a GitHub release: which asset is the app's Windows `.exe`, and which (optional)
-//! asset holds its SHA-256.
+//! Reading a GitHub release: its version and notes, which asset is the app's Windows `.exe`,
+//! and which (optional) asset holds its SHA-256.
 
 use crate::version::Version;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ pub struct ReleaseInfo {
     pub notes: String,
     /// The release's page on github.com.
     pub html_url: String,
+    /// The Windows `.exe` to install. Empty when the release was read without one (builds that
+    /// can't update themselves only need the version and notes).
     pub asset_name: String,
     pub asset_url: String,
     /// Size GitHub reports for the asset (0 when unknown).
@@ -41,24 +43,30 @@ struct GhAsset {
 }
 
 /// Parses a `/releases/latest` answer. `exe_prefix` is how release executables are named
-/// (`"RustGuitar-v"` for `RustGuitar-v0.1.2.exe`, as `scripts/package.ps1` produces).
-pub fn parse_release(body: &[u8], repo: &str, exe_prefix: &str) -> Result<ReleaseInfo, String> {
+/// (`"RustGuitar-v"` for `RustGuitar-v0.1.2.exe`, as `scripts/package.ps1` produces); the
+/// release must have one. `None` reads only the version and notes (no download needed).
+pub fn parse_release(body: &[u8], repo: &str, exe_prefix: Option<&str>) -> Result<ReleaseInfo, String> {
     let rel: GhRelease = serde_json::from_slice(body).map_err(|e| format!("GitHub sent an unexpected answer ({e})"))?;
     let version = Version::parse(&rel.tag_name).ok_or_else(|| format!("the latest release tag “{}” isn't a version", rel.tag_name))?;
     let names: Vec<&str> = rel.assets.iter().map(|a| a.name.as_str()).collect();
-    let exe = select_exe_asset(&names, exe_prefix, version)
-        .map(|i| &rel.assets[i])
-        .ok_or_else(|| format!("release {} has no Windows download named {exe_prefix}….exe", rel.tag_name))?;
-    let sha256_url = select_sha256_asset(&names, &exe.name).map(|i| rel.assets[i].browser_download_url.clone());
+    let exe = match exe_prefix {
+        Some(prefix) => Some(
+            select_exe_asset(&names, prefix, version)
+                .map(|i| &rel.assets[i])
+                .ok_or_else(|| format!("release {} has no Windows download named {prefix}….exe", rel.tag_name))?,
+        ),
+        None => None,
+    };
+    let sha256_url = exe.and_then(|exe| select_sha256_asset(&names, &exe.name)).map(|i| rel.assets[i].browser_download_url.clone());
     let html_url = if rel.html_url.is_empty() { format!("https://github.com/{repo}/releases/tag/{}", rel.tag_name) } else { rel.html_url };
     Ok(ReleaseInfo {
         tag: rel.tag_name,
         version,
         notes: rel.body.unwrap_or_default().trim().to_string(),
         html_url,
-        asset_name: exe.name.clone(),
-        asset_url: exe.browser_download_url.clone(),
-        asset_size: exe.size,
+        asset_name: exe.map(|e| e.name.clone()).unwrap_or_default(),
+        asset_url: exe.map(|e| e.browser_download_url.clone()).unwrap_or_default(),
+        asset_size: exe.map_or(0, |e| e.size),
         sha256_url,
     })
 }
@@ -132,7 +140,7 @@ mod tests {
 
     #[test]
     fn reads_the_packaged_release() {
-        let r = parse_release(RELEASE, "owner/rustguitar", "RustGuitar-v").unwrap();
+        let r = parse_release(RELEASE, "owner/rustguitar", Some("RustGuitar-v")).unwrap();
         assert_eq!(r.version, Version::new(0, 1, 2));
         assert_eq!(r.asset_name, "RustGuitar-v0.1.2.exe");
         assert_eq!(r.asset_url, "https://example.com/RustGuitar-v0.1.2.exe");
@@ -146,17 +154,27 @@ mod tests {
         let r = parse_release(
             br#"{"tag_name":"v1.0.0","assets":[{"name":"RustGuitar-v1.0.0.exe","browser_download_url":"u"}]}"#,
             "o/r",
-            "RustGuitar-v",
+            Some("RustGuitar-v"),
         )
         .unwrap();
         assert_eq!(r.html_url, "https://github.com/o/r/releases/tag/v1.0.0");
         assert_eq!(r.sha256_url, None);
-        assert!(parse_release(br#"{"tag_name":"nightly","assets":[]}"#, "o/r", "RustGuitar-v").is_err());
+        assert!(parse_release(br#"{"tag_name":"nightly","assets":[]}"#, "o/r", Some("RustGuitar-v")).is_err());
         assert!(
-            parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"notes.txt","browser_download_url":"u"}]}"#, "o/r", "RustGuitar-v")
+            parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"notes.txt","browser_download_url":"u"}]}"#, "o/r", Some("RustGuitar-v"))
                 .is_err()
         );
-        assert!(parse_release(b"<html>rate limited</html>", "o/r", "RustGuitar-v").is_err());
+        assert!(parse_release(b"<html>rate limited</html>", "o/r", Some("RustGuitar-v")).is_err());
+    }
+
+    #[test]
+    fn check_only_builds_need_no_executable() {
+        let notes_only = br#"{"tag_name":"v1.0.0","body":" Notes ","assets":[{"name":"notes.txt","browser_download_url":"u"}]}"#;
+        let r = parse_release(notes_only, "o/r", None).unwrap();
+        assert_eq!((r.version, r.notes.as_str()), (Version::new(1, 0, 0), "Notes"));
+        assert_eq!((r.asset_name.as_str(), r.asset_url.as_str(), r.asset_size, r.sha256_url), ("", "", 0, None));
+        let full = parse_release(RELEASE, "owner/rustguitar", None).unwrap();
+        assert_eq!(full.asset_name, "", "nothing to download, so no asset is picked");
     }
 
     #[test]

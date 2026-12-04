@@ -197,10 +197,12 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         for ft in FileType::ALL {
-                            let tip = if ft.ffmpeg_args().is_some() {
+                            let tip = if ft.ffmpeg_args().is_none() {
+                                "Built in"
+                            } else if rg_services::ffmpeg::CAN_DOWNLOAD {
                                 "Written by FFmpeg (downloaded once, when first needed)"
                             } else {
-                                "Built in"
+                                "Written by your system's FFmpeg"
                             };
                             ui.selectable_value(&mut prefs.file_type, ft, ft.label()).on_hover_text(tip);
                         }
@@ -218,7 +220,11 @@ impl App {
                         }
                     } else if !has_ffmpeg {
                         ui.label(
-                            RichText::new("Needs FFmpeg: RustGuitar offers to download it when you export.")
+                            RichText::new(if rg_services::ffmpeg::CAN_DOWNLOAD {
+                                "Needs FFmpeg: RustGuitar offers to download it when you export."
+                            } else {
+                                "Needs FFmpeg (the ffmpeg package): RustGuitar shows how to install it when you export."
+                            })
                                 .size(11.0)
                                 .color(tk.text_muted),
                         );

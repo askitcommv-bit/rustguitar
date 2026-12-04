@@ -8,12 +8,22 @@ use rg_services::updater::UpdaterConfig;
 use rg_services::version::Version;
 use std::path::PathBuf;
 
+/// The desktop's name for the app on Linux: the Wayland app_id / X11 WM_CLASS, the
+/// `.desktop` file name and the icon name (`assets/linux/`, `scripts/build-linux.sh`).
+#[cfg_attr(windows, allow(dead_code))]
+pub const APP_ID: &str = "fun.askit.RustGuitar";
+
 /// GitHub `owner/repo` that publishes RustGuitar releases.
 pub const GITHUB_REPO: &str = "askitcommv-bit/rustguitar";
 /// Overrides [`GITHUB_REPO`] (e.g. to test the updater against a fork).
 pub const REPO_ENV_VAR: &str = "RUSTGUITAR_UPDATE_REPO";
 /// Release executables are `RustGuitar-v<version>.exe`, as `scripts/package.ps1` names them.
 pub const EXE_PREFIX: &str = "RustGuitar-v";
+/// Windows builds download and install updates themselves. Elsewhere RustGuitar is built from
+/// source, so the updater only says that a new version is out and how to rebuild.
+pub const SELF_UPDATE: bool = cfg!(windows);
+/// How a source build on Linux (or another Unix system) updates, shown by the updater.
+pub const REBUILD_COMMAND: &str = "git pull && ./scripts/build-linux.sh --install";
 
 /// The askit.fun support page (opened in the browser; the app never takes payment).
 pub const SUPPORT_URL: &str = "https://askit.fun/rustguitar/support/";
@@ -32,7 +42,8 @@ pub const CREDITS: &[(&str, &str, &str)] = &[
 pub const CREDITS_FOOTER: &str = "RustGuitar is free software under the LGPL-2.1-or-later, like TuxGuitar. Made by askit.fun.";
 pub const LICENSE_SHORT: &str = "LGPL";
 
-/// Per-user data folder, the same one eframe keeps the settings in.
+/// Per-user data folder, the same one eframe keeps the settings in
+/// (`%APPDATA%\RustGuitar\data`, `~/.local/share/rustguitar`).
 pub fn data_dir() -> PathBuf {
     eframe::storage_dir(build_info::NAME).unwrap_or_else(|| std::env::temp_dir().join(build_info::NAME))
 }
@@ -49,6 +60,7 @@ pub fn updater_config() -> UpdaterConfig {
         default_repo: GITHUB_REPO.into(),
         repo_env_var: REPO_ENV_VAR.into(),
         exe_prefix: EXE_PREFIX.into(),
+        self_update: SELF_UPDATE,
         user_agent: user_agent(),
         cache_path: Some(data_dir().join("update_check.json")),
     }

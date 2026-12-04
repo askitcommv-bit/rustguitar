@@ -38,8 +38,10 @@ pub struct Settings {
     pub audio_export: crate::app::AudioExportPrefs,
     /// The user's own tuning presets (Track properties).
     pub tuning_presets: Vec<crate::tunings::CustomTuning>,
-    /// An ffmpeg.exe the user pointed to (instead of downloading one).
+    /// An FFmpeg the user pointed to (instead of downloading one, or the one on PATH).
     pub ffmpeg_path: Option<PathBuf>,
+    /// The "install a music font" tip (systems without one) was closed: never shown again.
+    pub music_font_tip_seen: bool,
     /// Audio tracks remembered per song file.
     pub song_audio: crate::app::SongAudio,
     pub last_dir: Option<PathBuf>,
@@ -73,6 +75,7 @@ impl Default for Settings {
             audio_export: Default::default(),
             tuning_presets: Vec::new(),
             ffmpeg_path: None,
+            music_font_tip_seen: false,
             song_audio: Default::default(),
             last_dir: None,
         }
@@ -98,6 +101,10 @@ impl Settings {
             dirs.push(d.join("../../soundfont"));
         }
         dirs.push(Self::user_soundfont_dir());
+        // SoundFonts from the system's packages (fluid-soundfont-gm, timgm6mb-soundfont, …):
+        // Debian/Ubuntu, then Fedora/Arch/openSUSE
+        #[cfg(all(unix, not(target_os = "macos")))]
+        dirs.extend(["/usr/share/sounds/sf2", "/usr/share/soundfonts"].map(PathBuf::from));
         dirs
     }
 
@@ -139,10 +146,32 @@ impl Settings {
         crate::product::data_dir().join("soundfont")
     }
 
-    /// The user's Downloads folder, where browser downloads land.
+    /// The user's Downloads folder, where browser downloads land. On Linux it is the one
+    /// `~/.config/user-dirs.dirs` names (its name follows the desktop's language).
     pub fn downloads_dir() -> Option<PathBuf> {
-        std::env::home_dir().map(|h| h.join("Downloads")).filter(|d| d.is_dir())
+        let home = std::env::home_dir()?;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home.join(".config"));
+            if let Some(dir) = std::fs::read_to_string(config.join("user-dirs.dirs")).ok().and_then(|t| xdg_download_dir(&t, &home))
+                && dir.is_dir()
+            {
+                return Some(dir);
+            }
+        }
+        Some(home.join("Downloads")).filter(|d| d.is_dir())
     }
+}
+
+/// `XDG_DOWNLOAD_DIR` from a `user-dirs.dirs` file (`XDG_DOWNLOAD_DIR="$HOME/Téléchargements"`).
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn xdg_download_dir(user_dirs: &str, home: &Path) -> Option<PathBuf> {
+    let value = user_dirs.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?.trim().trim_matches('"');
+    let dir = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (dir.is_absolute() && dir != home).then_some(dir)
 }
 
 /// Speed trainer setup, as the user enters it.
@@ -182,5 +211,23 @@ impl TrainerSettings {
             *v = (*v * k).round().max(1.0);
         }
         self.bpm = bpm;
+    }
+}
+
+// user-dirs.dirs exists on Linux (and the paths below are absolute only on Unix)
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod tests {
+    use super::xdg_download_dir;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn reads_the_localized_downloads_folder() {
+        let home = Path::new("/home/ana");
+        let dirs = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n";
+        assert_eq!(xdg_download_dir(dirs, home), Some(PathBuf::from("/home/ana/Téléchargements")));
+        assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"\n", home), Some(PathBuf::from("/data/dl")));
+        // "$HOME" alone means the folder is turned off
+        assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home), None);
+        assert_eq!(xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"\n", home), None);
     }
 }

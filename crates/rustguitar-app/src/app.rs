@@ -6,6 +6,7 @@ mod audio_export;
 mod audio_tracks;
 mod chords;
 mod chrome;
+mod font_tip;
 mod lyrics;
 mod menus;
 mod practice;
@@ -933,6 +934,8 @@ impl App {
                     }
                 }
                 "ffmpeg-offer" => self.audio.ffmpeg_prompt = Some(audio_tracks::NeedsFfmpeg::Import(Vec::new())),
+                "updater" => self.services.open_updater(),
+                "support" => self.services.open_support(),
                 a if a.starts_with("import:") => {
                     self.import_audio(vec![PathBuf::from(&a[7..])]);
                     self.audio.editing = Some(0);
@@ -951,6 +954,7 @@ impl App {
                     let baritone: Vec<GuitarString> = [59u8, 54, 50, 45, 40, 35].iter().map(|&value| GuitarString { value }).collect();
                     crate::tunings::save(&mut self.settings.tuning_presets, "Baritone B", &baritone);
                 }
+                #[cfg(windows)]
                 a if a.starts_with("gdi-pdf:") => {
                     // print through "Microsoft Print to PDF" into a file, synchronously
                     self.open_print();
@@ -1203,6 +1207,7 @@ impl eframe::App for App {
             self.confirm_discard(&ctx, then, tk);
         }
         self.services.show(&ctx, score_rect);
+        self.font_tip(&ctx, score_rect);
         // with a MIDI port selected no SoundFont is in use
         let current = if self.settings.midi_port.is_none() { self.settings.soundfont.clone() } else { None };
         let system_synth = self.settings.midi_port.as_deref().is_some_and(tg_player::is_system_synth);

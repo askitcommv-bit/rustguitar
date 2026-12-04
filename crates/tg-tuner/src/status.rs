@@ -45,8 +45,12 @@ pub enum TunerError {
 
 impl TunerError {
     /// A settings page that helps fix this error, for a button next to the
-    /// message ("Open settings").
+    /// message ("Open settings"). Windows only: elsewhere there is no one
+    /// settings app to point to.
     pub fn settings_uri(&self) -> Option<&'static str> {
+        if !cfg!(windows) {
+            return None;
+        }
         match self {
             TunerError::AccessDenied => Some(MIC_PRIVACY_SETTINGS_URI),
             TunerError::NoInputDevice | TunerError::DeviceNotFound(_) | TunerError::Disconnected | TunerError::DeviceBusy => {

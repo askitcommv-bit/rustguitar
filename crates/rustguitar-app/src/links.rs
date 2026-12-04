@@ -1,4 +1,4 @@
-//! Opening web links in the system browser.
+//! Opening web links in the system browser, and files the app wrote in their default app.
 //!
 //! egui widgets (hyperlinks, `ctx.open_url`) only *request* a URL. eframe's
 //! `links` feature would open it through the `webbrowser` crate, which pulls
@@ -41,24 +41,36 @@ fn open(url: &str) {
         log::warn!("not opening non-web link {url}");
         return;
     }
-    let result = {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(CREATE_NO_WINDOW).spawn()
-        }
-        #[cfg(target_os = "macos")]
-        {
-            Command::new("open").arg(url).spawn()
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            Command::new("xdg-open").arg(url).spawn()
-        }
-    };
-    if let Err(e) = result {
+    if let Err(e) = launch(url.as_ref()) {
         log::warn!("could not open {url}: {e}");
+    }
+}
+
+/// Open a file the app itself wrote (the PDF to print) in the desktop's default app for it.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn open_file(path: &std::path::Path) -> Result<(), String> {
+    launch(path.as_os_str()).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound if cfg!(all(unix, not(target_os = "macos"))) => {
+            "xdg-open isn't installed (it comes with the xdg-utils package)".to_string()
+        }
+        _ => format!("couldn't open {}: {e}", path.display()),
+    })
+}
+
+/// Hand `target` (a URL or a file) to the operating system's opener.
+fn launch(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(target).creation_flags(CREATE_NO_WINDOW).spawn().map(drop)
+    }
+    #[cfg(not(windows))]
+    {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let mut child = Command::new(opener).arg(target).stdin(std::process::Stdio::null()).spawn()?;
+        // reap it when it exits (xdg-open returns quickly), so no zombie process is left behind
+        std::thread::Builder::new().name("opener".into()).spawn(move || child.wait()).map(drop)
     }
 }
 

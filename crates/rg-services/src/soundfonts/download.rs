@@ -275,8 +275,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// End to end through WinHTTP against a one-shot local server.
-    #[cfg(windows)]
+    /// End to end through the platform's HTTP backend (WinHTTP, or curl elsewhere) against a
+    /// one-shot local server.
     mod http_end_to_end {
         use super::*;
         use std::io::Read;

@@ -33,20 +33,30 @@ pub fn is_system_synth(port: &str) -> bool {
     port.contains("Microsoft GS Wavetable")
 }
 
+/// Whether a port only passes messages on to other programs (Linux ALSA's "Midi Through"):
+/// playing to it is silent unless a synthesizer is connected, so it is never picked by itself.
+pub fn is_loopback(port: &str) -> bool {
+    port.starts_with("Midi Through")
+}
+
 /// The system synthesizer's port name, if there is one.
 pub fn system_synth_port() -> Option<String> {
     list_ports().into_iter().find(|p| is_system_synth(p))
 }
 
+/// Shown when no SoundFont is chosen and no MIDI port can play (Linux has no system synth;
+/// WSL has no MIDI at all).
+const NO_SOUND: &str = "No sound yet: get a SoundFont (Player menu)";
+
 impl MidiPortBackend {
     pub(crate) fn start(shared: Arc<Shared>, port: Option<&str>) -> Result<(MidiPortBackend, Link), String> {
-        let out = midir::MidiOutput::new("RustGuitar").map_err(|e| e.to_string())?;
+        let out = midir::MidiOutput::new("RustGuitar").map_err(|e| if port.is_none() { NO_SOUND.to_string() } else { e.to_string() })?;
         let ports = out.ports();
         let chosen = match port {
             Some(name) => ports.iter().find(|p| out.port_name(p).ok().as_deref() == Some(name)),
-            None => ports.first(),
+            None => ports.iter().find(|p| !out.port_name(p).is_ok_and(|n| is_loopback(&n))),
         }
-        .ok_or("no MIDI output port")?
+        .ok_or(if port.is_some() { "no MIDI output port" } else { NO_SOUND })?
         .clone();
         let port_name = out.port_name(&chosen).unwrap_or_default();
         let mut conn = out.connect(&chosen, "RustGuitar playback").map_err(|e| e.to_string())?;
