@@ -36,6 +36,8 @@ pub enum PanelAction {
         to: usize,
     },
     RemoveTrack(usize),
+    /// Show or hide the track in the all-tracks (multi-track) view.
+    ShowInMultiTrack(usize, bool),
     InsertBeat,
     DeleteNote,
 }
@@ -155,6 +157,7 @@ pub fn tracks(
     selected: usize,
     caret_measure: usize,
     playing_measure: Option<usize>,
+    hidden: &[usize],
     out: &mut Vec<PanelAction>,
 ) -> Option<(usize, usize, Rect)> {
     let t = Tokens::of(ui);
@@ -175,7 +178,8 @@ pub fn tracks(
         head(col::MEASURES, "MEASURES");
 
         for (ti, track) in song.tracks.iter().enumerate() {
-            hovered = hovered.or(track_row(ui, song, ti, track, ti == selected, width, caret_measure, playing_measure, out));
+            let row = Row { selected: ti == selected, hidden: hidden.contains(&ti), width, caret_measure, playing_measure };
+            hovered = hovered.or(track_row(ui, song, ti, track, row, out));
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -189,19 +193,27 @@ pub fn tracks(
     hovered
 }
 
+/// How one track row is shown.
+#[derive(Clone, Copy)]
+struct Row {
+    selected: bool,
+    /// Left out of the all-tracks view.
+    hidden: bool,
+    width: f32,
+    caret_measure: usize,
+    playing_measure: Option<usize>,
+}
+
 /// One row of the track list; returns the hovered overview cell, if any.
-#[allow(clippy::too_many_arguments)]
 fn track_row(
     ui: &mut Ui,
     song: &Song,
     ti: usize,
     track: &Track,
-    selected: bool,
-    width: f32,
-    caret_measure: usize,
-    playing_measure: Option<usize>,
+    row_info: Row,
     out: &mut Vec<PanelAction>,
 ) -> Option<(usize, usize, Rect)> {
+    let Row { selected, hidden, width, caret_measure, playing_measure } = row_info;
     let t = Tokens::of(ui);
     let color = Color32::from_rgb(track.color.r, track.color.g, track.color.b);
     let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
@@ -221,12 +233,33 @@ fn track_row(
     if resp.double_clicked() {
         out.push(PanelAction::TrackProperties(ti));
     }
-    track_menu(&resp, song, track, ti, out);
+    track_menu(&resp, song, track, ti, hidden, out);
     let x = |dx: f32| row.min.x + dx;
     let cy = row.center().y;
     let name_rect = Rect::from_min_max(pos2(x(col::NAME), row.min.y), pos2(x(col::INSTRUMENT - 10.0), row.max.y));
-    let name_color = if selected { t.text } else { t.text.gamma_multiply(0.85) };
-    p.with_clip_rect(name_rect).text(pos2(name_rect.min.x, cy), Align2::LEFT_CENTER, &track.name, FontId::proportional(13.5), name_color);
+    let name_color = if hidden {
+        t.text_muted.gamma_multiply(0.7)
+    } else if selected {
+        t.text
+    } else {
+        t.text.gamma_multiply(0.85)
+    };
+    let name = p.with_clip_rect(name_rect).text(
+        pos2(name_rect.min.x, cy),
+        Align2::LEFT_CENTER,
+        &track.name,
+        FontId::proportional(13.5),
+        name_color,
+    );
+    if hidden {
+        p.with_clip_rect(name_rect).text(
+            pos2(name.max.x + 6.0, cy),
+            Align2::LEFT_CENTER,
+            "hidden",
+            FontId::proportional(10.0),
+            t.text_muted,
+        );
+    }
     let ch = song.channel(track.channel_id);
     let instrument = match ch {
         Some(c) if c.is_percussion() => "Drum kit",
@@ -560,7 +593,7 @@ pub fn instrument_switch(ui: &mut Ui, kind: crate::instrument_view::ViewKind, ou
 }
 
 /// Right-click menu of a track row.
-fn track_menu(resp: &egui::Response, song: &Song, track: &Track, ti: usize, out: &mut Vec<PanelAction>) {
+fn track_menu(resp: &egui::Response, song: &Song, track: &Track, ti: usize, hidden: bool, out: &mut Vec<PanelAction>) {
     resp.context_menu(|ui| {
         ui.set_min_width(170.0);
         if ui.button("Properties / tuning…").clicked() {
@@ -575,6 +608,14 @@ fn track_menu(resp: &egui::Response, song: &Song, track: &Track, ti: usize, out:
         let mut solo = track.solo;
         if ui.checkbox(&mut solo, "Solo").changed() {
             out.push(PanelAction::TrackSolo(ti, solo));
+        }
+        let mut shown = !hidden;
+        if ui
+            .checkbox(&mut shown, "Show in all-tracks view")
+            .on_hover_text("Leave this track out of View > All tracks (it still plays)")
+            .changed()
+        {
+            out.push(PanelAction::ShowInMultiTrack(ti, shown));
         }
         ui.separator();
         if ui.button("Add track").clicked() {

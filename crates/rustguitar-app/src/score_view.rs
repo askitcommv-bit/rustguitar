@@ -45,6 +45,8 @@ struct LayoutKey {
     lyrics: bool,
     diagrams: bool,
     single_line: bool,
+    /// Tracks left out of the all-tracks view (as a hash).
+    hidden: u64,
 }
 
 /// How the horizontal view follows playback.
@@ -94,6 +96,8 @@ pub struct ScoreView {
     pub music_font: bool,
     /// Stack every track's staff in each system.
     pub multi_track: bool,
+    /// Tracks left out of the all-tracks view (right-click a track).
+    pub hidden: Vec<usize>,
     last_play_system: Option<usize>,
     last_caret: Option<Caret>,
     /// Track and last (measure, beat) of a drag selection in progress.
@@ -101,6 +105,8 @@ pub struct ScoreView {
     preview: Preview,
     /// Screen position of the layout's origin in the last frame.
     last_origin: Option<Pos2>,
+    /// Bring the caret (where playback starts) into view next frame.
+    reveal: bool,
 }
 
 pub enum ScoreAction {
@@ -160,11 +166,13 @@ impl ScoreView {
             follow: true,
             music_font,
             multi_track: false,
+            hidden: Vec::new(),
             last_play_system: None,
             last_caret: None,
             drag: None,
             preview: Preview::default(),
             last_origin: None,
+            reveal: false,
         }
     }
 
@@ -180,6 +188,7 @@ impl ScoreView {
             lyrics: self.show_lyrics,
             diagrams: self.chord_diagrams,
             single_line: self.horizontal,
+            hidden: self.hidden.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &t| (h ^ (t as u64 + 1)).wrapping_mul(0x0100_0000_01b3)),
         };
         if self.cache.as_ref().map(|c| c.0 != key).unwrap_or(true) {
             let opts = LayoutOptions {
@@ -193,7 +202,11 @@ impl ScoreView {
             };
             let tracks: Vec<usize> = match key.track {
                 Some(t) => vec![t],
-                None => (0..song.tracks.len()).collect(),
+                None => {
+                    let shown: Vec<usize> = (0..song.tracks.len()).filter(|t| !self.hidden.contains(t)).collect();
+                    // hiding everything would show nothing: show the current track
+                    if shown.is_empty() { vec![track] } else { shown }
+                }
             };
             self.cache = Some((key, layout_tracks(song, &tracks, opts)));
         }
@@ -204,13 +217,17 @@ impl ScoreView {
         let style = Style { palette: palette(f.dark), music_font: self.music_font };
         let width = ui.available_width();
         let follow = self.follow;
-        let caret_changed = self.last_caret != Some(f.caret);
+        let reveal = std::mem::take(&mut self.reveal);
+        let caret_changed = self.last_caret != Some(f.caret) || reveal;
         self.last_caret = Some(f.caret);
         let layout = self.layout(f.song, f.revision, f.caret.track, width).clone();
         let mut action = None;
         let mut play_system = None;
         // vertical extent of the caret's staff (for scrolling it into view)
         let caret_range = layout.staff_of(f.caret.track).map(|s| layout.staves[s].metrics.content_range());
+        // the playback cursor follows the caret's track, or the first one shown when it is hidden
+        let cursor_track =
+            if layout.staff_of(f.caret.track).is_some() { f.caret.track } else { layout.staves.first().map_or(f.caret.track, |s| s.track) };
 
         let horizontal = self.horizontal;
         // On one line the wheel scrolls sideways (unless the stacked tracks
@@ -229,7 +246,7 @@ impl ScoreView {
         // while the score moves under it (set every frame, so it is smooth).
         let anchor = self.horizontal_follow.anchor().filter(|_| horizontal && follow && f.playing);
         if let Some(frac) = anchor
-            && let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, f.caret.track, m, t))
+            && let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, cursor_track, m, t))
         {
             let max = (content_w - width).max(0.0);
             scroll = scroll.horizontal_scroll_offset((x - width * frac).clamp(0.0, max));
@@ -253,7 +270,7 @@ impl ScoreView {
 
             // playback cursor, across all staves
             if let Some((measure, tick)) = f.play
-                && let Some((x, sy)) = layout.x_for_tick(f.song, f.caret.track, measure, tick)
+                && let Some((x, sy)) = layout.x_for_tick(f.song, cursor_track, measure, tick)
             {
                 let (top, bottom) = layout.content_range();
                 let p0 = origin + vec2(x, sy + top - 6.0);
@@ -326,7 +343,7 @@ impl ScoreView {
                 // the scroll offset already follows the cursor
             } else if f.playing && follow && horizontal {
                 // keep the cursor in the left part of the view, turning the page early
-                if let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, f.caret.track, m, t)) {
+                if let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, cursor_track, m, t)) {
                     let vw = viewport.width();
                     if x < viewport.min.x + vw * 0.1 || x > viewport.max.x - vw * 0.25 {
                         let left = x - vw * 0.2;
@@ -349,11 +366,20 @@ impl ScoreView {
                     && let Some((sys, m)) = layout.measure(f.caret.measure)
                     && let Some((top, bottom)) = caret_range
                 {
-                    let r = Rect::from_min_max(
-                        origin + vec2(m.x, sys.y + top - 20.0),
-                        origin + vec2(if horizontal { m.right() } else { m.right().min(width) }, sys.y + bottom + 20.0),
-                    );
-                    ui.scroll_to_rect(r, None);
+                    if reveal && horizontal {
+                        // back where playback starts, placed as the follow mode places the cursor
+                        let x = m.beat_x(layout.staff_of(f.caret.track).unwrap_or(0)).get(f.caret.beat).copied().unwrap_or(m.x);
+                        let left = x - viewport.width() * self.horizontal_follow.anchor().unwrap_or(0.1);
+                        let r =
+                            Rect::from_min_max(origin + vec2(left, sys.y + top - 20.0), origin + vec2(left + 1.0, sys.y + bottom + 20.0));
+                        ui.scroll_to_rect(r, Some(egui::Align::Min));
+                    } else {
+                        let r = Rect::from_min_max(
+                            origin + vec2(m.x, sys.y + top - 20.0),
+                            origin + vec2(if horizontal { m.right() } else { m.right().min(width) }, sys.y + bottom + 20.0),
+                        );
+                        ui.scroll_to_rect(r, if reveal { Some(egui::Align::Center) } else { None });
+                    }
                 }
             }
         });
@@ -362,6 +388,11 @@ impl ScoreView {
 }
 
 impl ScoreView {
+    /// After Stop: scroll back to the caret, where the next Play starts.
+    pub fn reveal_caret(&mut self) {
+        self.reveal = true;
+    }
+
     /// Where the lyric line under a beat was on screen in the last frame
     /// (centre point) and the score's zoom, for the in-score lyric editor.
     /// Without lyrics yet, a line just under the staff.

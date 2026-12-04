@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/helge17/tuxguitar"

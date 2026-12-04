@@ -94,6 +94,8 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
   * Pasted content never starts tied to the note before it.
 * **View → All tracks** stacks every track's staff in each system. Measures share their widths and beats at the same tick line up across
   tracks (each measure is spaced on the union of its tracks' beat starts). Clicking a staff makes that track current.
+* **Hide a track from the all-tracks view:** right-click it in the track list and untick "Show in all-tracks view". It keeps
+  playing and is marked "hidden" in the list.
 * **View → Horizontal scrolling** puts the whole score on one line at natural spacing, like Guitar Pro's horizontal view. The
   wheel scrolls sideways (Shift+wheel too), playback either turns pages or keeps the cursor fixed in the centre or on the left while the score scrolls under it
   (View → While playing), track names stay pinned at

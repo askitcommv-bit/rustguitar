@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 impl App {
     pub(crate) fn open_print(&mut self) {
-        self.print.open(&self.doc.song, self.editor.caret.track, self.score.multi_track);
+        self.print.open(&self.doc.song, self.editor.caret.track, self.score.multi_track, &self.score.hidden);
     }
 
     pub(super) fn doc_stem(&self) -> String {

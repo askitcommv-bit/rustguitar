@@ -202,6 +202,7 @@ impl App {
         self.editor.sync_duration(&self.doc.song);
         self.playback.update_tracks(&self.doc.song);
         self.view_choice.clear();
+        self.score.hidden.clear();
     }
 
     fn open_path(&mut self, path: &Path) {
@@ -363,6 +364,8 @@ impl App {
 
     fn stop(&mut self) {
         self.playback.stop();
+        // the view follows the playhead back to where playback starts
+        self.score.reveal_caret();
     }
 
     // -------------------------------------------------------------- editing
@@ -633,6 +636,7 @@ impl App {
             PanelAction::DuplicateTrack(t) => self.duplicate_track(t),
             PanelAction::MoveTrack { from, to } => self.move_track(from, to),
             PanelAction::RemoveTrack(t) => self.remove_track(t),
+            PanelAction::ShowInMultiTrack(t, show) => self.show_in_multi_track(t, show),
             PanelAction::InsertBeat => self.editor.insert_beat(&mut self.doc),
             PanelAction::DeleteNote => self.editor.delete_note(&mut self.doc),
         }
@@ -670,6 +674,27 @@ impl App {
         self.editor.caret.track = self.doc.song.tracks.len() - 1;
         self.editor.caret.clamp(&self.doc.song);
         self.playback.update_tracks(&self.doc.song);
+    }
+
+    /// Show or hide a track in the all-tracks view. Hiding the caret's track
+    /// moves the caret to the nearest track still shown.
+    fn show_in_multi_track(&mut self, t: usize, show: bool) {
+        let n = self.doc.song.tracks.len();
+        self.score.hidden.retain(|&h| h != t && h < n);
+        if !show {
+            self.score.hidden.push(t);
+            if self.score.hidden.len() >= n {
+                // keep at least one track
+                self.score.hidden.retain(|&h| h != t);
+                self.notify("At least one track stays in the all-tracks view", false);
+                return;
+            }
+            if self.score.multi_track && self.editor.caret.track == t {
+                let c = self.editor.caret;
+                let next = (0..n).filter(|i| !self.score.hidden.contains(i)).min_by_key(|i| i.abs_diff(t)).unwrap_or(0);
+                self.editor.goto(&self.doc.song.clone(), next, c.measure, 0);
+            }
+        }
     }
 
     fn remove_track(&mut self, t: usize) {
@@ -710,6 +735,7 @@ impl App {
 
     fn after_track_list_change(&mut self) {
         self.view_choice.clear();
+        self.score.hidden.clear();
         self.editor.caret.clamp(&self.doc.song);
         self.playback.update_tracks(&self.doc.song);
     }
@@ -866,6 +892,11 @@ impl App {
                 "chord" => self.open_chord_editor(),
                 "tuner" => self.toggle_tuner(),
                 "audio" => self.open_audio_export(),
+                a if a.starts_with("hide:") => {
+                    if let Ok(t) = a[5..].parse::<usize>() {
+                        self.show_in_multi_track(t, false);
+                    }
+                }
                 "track-dialog-dropc" => {
                     // a tuning that matches no preset, plus one saved preset
                     self.open_track_dialog(self.editor.caret.track);
@@ -920,7 +951,8 @@ impl eframe::App for App {
         self.loop_follows_selection(ctx);
         self.playback.sync(&song, self.doc.revision);
         if self.playback.poll(&song) && self.playback.loop_region.is_none() {
-            // reached the end
+            // reached the end: back to where playback starts, like Stop
+            self.score.reveal_caret();
         }
         self.playback.tick_preview();
         if self.playback.is_playing() || self.playback.player.is_counting_in() {
@@ -981,7 +1013,10 @@ impl eframe::App for App {
             .default_size(140.0)
             .min_size(64.0)
             .frame(bar(12, 8))
-            .show(ui, |ui| panels::tracks(ui, &song, self.editor.caret.track, self.editor.caret.measure, play.map(|p| p.0), &mut actions))
+            .show(ui, |ui| {
+                let hidden = self.score.hidden.clone();
+                panels::tracks(ui, &song, self.editor.caret.track, self.editor.caret.measure, play.map(|p| p.0), &hidden, &mut actions)
+            })
             .inner;
         self.score.measure_preview(&ctx, &song, self.doc.revision, hovered_measure, self.settings.dark);
         if self.settings.show_fretboard && !song.track_is_percussion(self.editor.caret.track) {

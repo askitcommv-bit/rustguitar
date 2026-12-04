@@ -79,9 +79,10 @@ pub struct PrintWindow {
 }
 
 impl PrintWindow {
-    /// Open with the given track selected (or every track in multi-track view).
-    pub fn open(&mut self, song: &Song, current: usize, all: bool) {
-        self.tracks = (0..song.tracks.len()).map(|t| all || t == current).collect();
+    /// Open with the given track selected, or in multi-track view every
+    /// track the view shows (`hidden` ones left out).
+    pub fn open(&mut self, song: &Song, current: usize, all: bool, hidden: &[usize]) {
+        self.tracks = (0..song.tracks.len()).map(|t| (all && !hidden.contains(&t)) || t == current).collect();
         self.cache = None;
         self.open = true;
     }
