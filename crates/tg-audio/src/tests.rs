@@ -127,3 +127,47 @@ fn flac_decodes_bit_exact_with_ffmpeg() {
         assert!(frames < 1000 || flac.len() < wav.len(), "{format:?} {channels}ch: flac {} vs wav {}", flac.len(), wav.len());
     }
 }
+
+#[test]
+fn wav_reads_back_in_every_format() {
+    let src = signal(4800, 2);
+    for format in [SampleFormat::Int16, SampleFormat::Int24, SampleFormat::Float32] {
+        let bytes = write_all(Container::Wav, format, 2, &src);
+        let d = read::parse_wav(&bytes, 48_000).unwrap();
+        assert_eq!(d.frames(), 4800, "{format:?}");
+        // within 16-bit resolution of the source
+        let worst = d.samples.iter().zip(&src).map(|(&a, &b)| (a as f32 / 32767.0 - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 2.0 / 32767.0 + 1e-6, "{format:?}: {worst}");
+        assert_eq!(d.peaks.len(), 4800usize.div_ceil(read::PEAK_FRAMES));
+    }
+    // mono doubles to stereo; another rate is resampled
+    let mut cur = Cursor::new(Vec::new());
+    {
+        let mut w: Box<dyn AudioWriter + '_> = Box::new(WavWriter::new(&mut cur, SampleFormat::Int16, 44_100, 1).unwrap());
+        w.write(&signal(4410, 1)).unwrap();
+        w.finish().unwrap();
+    }
+    let d = read::parse_wav(&cur.into_inner(), 48_000).unwrap();
+    assert!((d.frames() as i64 - 4800).abs() <= 1, "{}", d.frames());
+    assert!(d.samples.chunks(2).all(|c| c[0] == c[1]));
+    assert!(read::parse_wav(b"RIFF....WAVEjunk", 48_000).is_err());
+}
+
+#[test]
+fn ffmpeg_decodes_other_formats() {
+    let Some(ff) = ffmpeg() else {
+        eprintln!("ffmpeg not found: skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join("tg-audio-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("src.wav");
+    std::fs::write(&wav, write_all(Container::Wav, SampleFormat::Int16, 2, &signal(48_000, 2))).unwrap();
+    let mp3 = dir.join("src.mp3");
+    read::encode_ffmpeg(&ff, &wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]).unwrap();
+    let d = read::read(&mp3, 44_100, Some(&ff)).unwrap();
+    // one second, give or take the encoder's padding
+    assert!((d.seconds() - 1.0).abs() < 0.08, "{}", d.seconds());
+    assert!(d.peaks.iter().any(|p| p.1 > 8000), "audible");
+    assert!(read::read(&mp3, 44_100, None).is_err(), "MP3 needs FFmpeg");
+}

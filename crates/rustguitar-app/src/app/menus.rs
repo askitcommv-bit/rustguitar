@@ -85,6 +85,15 @@ impl App {
         if item(ui, "Save as…", "") {
             self.save(true);
         }
+        if item(ui, "Import audio track…", "") {
+            self.import_audio_dialog();
+            ui.close();
+        }
+        if item(ui, "Save project…", "") {
+            self.save_project();
+            ui.close();
+        }
+        ui.separator();
         if item(ui, "Print…", "Ctrl+P") {
             self.open_print();
             ui.close();
@@ -377,5 +386,7 @@ impl App {
         self.playback.open_output(sf, port);
         self.playback.player.set_master_volume(self.settings.master_volume);
         self.playback.update_tracks(&self.doc.song);
+        // audio tracks are decoded at the output's rate
+        self.redecode_audio_if_rate_changed();
     }
 }

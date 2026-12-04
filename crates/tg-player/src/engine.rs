@@ -152,6 +152,8 @@ impl Engine {
                 }
             }
             Command::Immediate(msg) => emit(0.0, msg),
+            // audio tracks are mixed by the synth backend, not the engine
+            Command::SetAudio { .. } => {}
             Command::Panic => {
                 self.release_all(0.0, emit);
                 for ch in 0..16 {

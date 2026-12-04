@@ -23,6 +23,7 @@ pub(crate) enum SynthCommand {
 pub(crate) struct Garbage {
     pub seqs: Vec<Arc<Sequence>>,
     pub synth: Option<Box<Synthesizer>>,
+    pub audio: Option<crate::AudioSet>,
 }
 
 pub struct SynthBackend {
@@ -132,6 +133,7 @@ struct AudioState {
     right: Vec<f32>,
     pending: Vec<(usize, MidiMessage)>,
     master_volume: f32,
+    mixer: crate::mixer::Mixer,
 }
 
 impl AudioState {
@@ -156,6 +158,7 @@ impl AudioState {
             right: vec![0.0; 8192],
             pending: Vec::with_capacity(MAX_EVENTS_PER_BLOCK),
             master_volume: 0.6,
+            mixer: crate::mixer::Mixer::new(),
         }
     }
 
@@ -176,7 +179,7 @@ impl AudioState {
                     let old = self.synth.replace(s);
                     self.shared.ready.store(true, Ordering::Release);
                     // Bring the new synth up to date with the current state.
-                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: old });
+                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: old, audio: None });
                     let pos = self.engine.position();
                     self.engine.apply(crate::command::Command::Seek(pos), &mut |_, _| {});
                 }
@@ -199,8 +202,18 @@ impl AudioState {
             }
         };
         while let Ok(cmd) = self.cmd_rx.pop() {
-            self.engine.apply(cmd, &mut push);
+            match cmd {
+                Command::SetAudio { set, origin } => {
+                    let old = self.mixer.set(*set, origin);
+                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: None, audio: Some(old) });
+                }
+                cmd => self.engine.apply(cmd, &mut push),
+            }
         }
+        // where the score is at the start of this block (the audio tracks follow it)
+        let block_pos = self.engine.position();
+        let audible = self.engine.is_playing() && !self.shared.is_counting_in();
+        let speed = self.engine.speed();
         // Without a synthesizer we don't advance: pressing play before the
         // SoundFont finished loading starts as soon as it is ready instead of
         // silently running the song.
@@ -209,7 +222,7 @@ impl AudioState {
         }
         if !self.engine.garbage.is_empty() {
             let seqs = std::mem::take(&mut self.engine.garbage);
-            if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(Garbage { seqs, synth: None }) {
+            if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(Garbage { seqs, synth: None, audio: None }) {
                 self.engine.garbage = g.seqs; // try again next block
             }
         }
@@ -238,6 +251,9 @@ impl AudioState {
         }
         if cursor < frames {
             synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
+        }
+        if !self.mixer.is_empty() {
+            self.mixer.mix(&mut self.left[..frames], &mut self.right[..frames], sr, block_pos, speed, audible);
         }
         let ch = self.channels;
         for f in 0..frames {

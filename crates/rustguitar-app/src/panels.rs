@@ -38,6 +38,13 @@ pub enum PanelAction {
     RemoveTrack(usize),
     /// Show or hide the track in the all-tracks (multi-track) view.
     ShowInMultiTrack(usize, bool),
+    AddAudioTrack,
+    AudioVolume(usize, f32),
+    AudioMute(usize, bool),
+    AudioSolo(usize, bool),
+    /// Open the audio track window.
+    AudioEdit(usize),
+    AudioRemove(usize),
     InsertBeat,
     DeleteNote,
 }
@@ -151,15 +158,9 @@ const CELL: f32 = 10.0;
 /// Track list: name, instrument, mute/solo, volume, pan and an overview of
 /// which measures have notes. Returns the hovered overview cell as
 /// (track, measure, its screen rect), for the measure preview.
-pub fn tracks(
-    ui: &mut Ui,
-    song: &Song,
-    selected: usize,
-    caret_measure: usize,
-    playing_measure: Option<usize>,
-    hidden: &[usize],
-    out: &mut Vec<PanelAction>,
-) -> Option<(usize, usize, Rect)> {
+pub fn tracks(ui: &mut Ui, song: &Song, view: &TrackListView, out: &mut Vec<PanelAction>) -> Option<(usize, usize, Rect)> {
+    let TrackListView { selected, caret_measure, playing_measure, hidden, audio } = view;
+    let (selected, caret_measure, playing_measure) = (*selected, *caret_measure, *playing_measure);
     let t = Tokens::of(ui);
     let n = song.headers.len();
     let mut hovered = None;
@@ -181,6 +182,9 @@ pub fn tracks(
             let row = Row { selected: ti == selected, hidden: hidden.contains(&ti), width, caret_measure, playing_measure };
             hovered = hovered.or(track_row(ui, song, ti, track, row, out));
         }
+        for (ai, a) in audio.tracks.iter().enumerate() {
+            audio_row(ui, song, ai, a, audio, width, out);
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
@@ -188,9 +192,160 @@ pub fn tracks(
                 out.push(PanelAction::AddTrack);
             }
             ui.label(RichText::new("Add track").color(t.text_muted));
+            ui.add_space(12.0);
+            if widgets::icon_button(ui, Icon::Plus, "Import an audio file (backing track or recording) to play along").clicked() {
+                out.push(PanelAction::AddAudioTrack);
+            }
+            ui.label(RichText::new("Audio track").color(t.text_muted));
         });
     });
     hovered
+}
+
+/// What the track list shows besides the song.
+pub struct TrackListView {
+    /// The caret's track and measure.
+    pub selected: usize,
+    pub caret_measure: usize,
+    pub playing_measure: Option<usize>,
+    /// Tracks left out of the all-tracks view.
+    pub hidden: Vec<usize>,
+    pub audio: AudioRows,
+}
+
+/// Waveform peaks (see `tg_audio::read::PEAK_FRAMES`) and their sample rate.
+pub type Waveform = (std::sync::Arc<[(i16, i16)]>, u32);
+
+/// One audio track for the track list.
+pub struct AudioRow {
+    pub name: String,
+    pub volume: f32,
+    pub mute: bool,
+    pub solo: bool,
+    /// What to show instead of the waveform ("Loading…", an error).
+    pub status: Option<String>,
+    /// Waveform peaks (see `tg_audio::read::PEAK_FRAMES`) and their rate.
+    pub peaks: Option<Waveform>,
+    /// Song time where the file starts.
+    pub offset: f64,
+}
+
+/// The audio tracks and where each measure plays (seconds, first time
+/// through) to draw the waveform under the measure grid.
+#[derive(Default)]
+pub struct AudioRows {
+    pub tracks: Vec<AudioRow>,
+    pub measure_times: Vec<(f64, f64)>,
+    /// Scroll the list to the last audio track (just added).
+    pub reveal_last: bool,
+}
+
+/// One audio track row: name, mute/solo, volume, and its waveform laid
+/// under the measures it plays with.
+fn audio_row(ui: &mut Ui, song: &Song, ai: usize, a: &AudioRow, rows: &AudioRows, width: f32, out: &mut Vec<PanelAction>) {
+    let t = Tokens::of(ui);
+    let color = Color32::from_rgb(0x8A, 0x8F, 0x98);
+    let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    if rows.reveal_last && ai + 1 == rows.tracks.len() {
+        ui.scroll_to_rect(row, None);
+    }
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    let p = ui.painter().clone();
+    if resp.hovered() {
+        p.rect_filled(row, 6.0, t.control.gamma_multiply(0.5));
+    }
+    p.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 7.0), vec2(3.0, ROW_H - 14.0)), 1.5, color);
+    if resp.double_clicked() {
+        out.push(PanelAction::AudioEdit(ai));
+    }
+    resp.context_menu(|ui| {
+        ui.set_min_width(170.0);
+        if ui.button("Line up / volume…").clicked() {
+            out.push(PanelAction::AudioEdit(ai));
+            ui.close();
+        }
+        let mut mute = a.mute;
+        if ui.checkbox(&mut mute, "Mute").changed() {
+            out.push(PanelAction::AudioMute(ai, mute));
+        }
+        let mut solo = a.solo;
+        if ui.checkbox(&mut solo, "Solo").changed() {
+            out.push(PanelAction::AudioSolo(ai, solo));
+        }
+        ui.separator();
+        if ui.button("Remove audio track").clicked() {
+            out.push(PanelAction::AudioRemove(ai));
+            ui.close();
+        }
+    });
+    let x = |dx: f32| row.min.x + dx;
+    let cy = row.center().y;
+    let name_rect = Rect::from_min_max(pos2(x(col::NAME), row.min.y), pos2(x(col::INSTRUMENT - 10.0), row.max.y));
+    p.with_clip_rect(name_rect).text(
+        pos2(name_rect.min.x, cy),
+        Align2::LEFT_CENTER,
+        &a.name,
+        FontId::proportional(13.5),
+        t.text.gamma_multiply(0.85),
+    );
+    let inst_rect = Rect::from_min_max(pos2(x(col::INSTRUMENT), row.min.y), pos2(x(col::MUTE - 10.0), row.max.y));
+    let kind = a.status.clone().unwrap_or_else(|| "Audio".into());
+    let kind_color = if a.status.as_deref().is_some_and(|s| !s.starts_with("Loading")) { t.danger } else { t.text_muted };
+    p.with_clip_rect(inst_rect).text(pos2(inst_rect.min.x, cy), Align2::LEFT_CENTER, kind, FontId::proportional(12.0), kind_color);
+    let cell = |dx0: f32, dx1: f32| {
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(x(dx0), row.min.y), pos2(x(dx1), row.max.y)))
+            .layout(Layout::left_to_right(Align::Center))
+    };
+    ui.scope_builder(cell(col::MUTE, col::VOLUME - 8.0), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if widgets::pill(ui, "M", a.mute, Color32::from_rgb(0xD9, 0x9A, 0x22), "Mute").clicked() {
+            out.push(PanelAction::AudioMute(ai, !a.mute));
+        }
+        if widgets::pill(ui, "S", a.solo, t.accent, "Solo").clicked() {
+            out.push(PanelAction::AudioSolo(ai, !a.solo));
+        }
+    });
+    ui.scope_builder(cell(col::VOLUME, col::PAN - 10.0), |ui| {
+        widgets::compact_slider_style(ui, col::PAN - col::VOLUME - 14.0);
+        let mut v = a.volume;
+        if ui.add(egui::Slider::new(&mut v, 0.0..=1.5).show_value(false)).on_hover_text(format!("Volume {:.0}%", v * 100.0)).changed() {
+            out.push(PanelAction::AudioVolume(ai, v));
+        }
+    });
+    // the waveform under the measure grid: each cell shows the audio heard with that measure
+    let Some((peaks, rate)) = &a.peaks else { return };
+    let n = song.headers.len().min(rows.measure_times.len());
+    let ov = Rect::from_min_size(pos2(x(col::MEASURES), cy - 9.0), vec2(n as f32 * CELL, 18.0));
+    let clip = p.clip_rect();
+    let first = (((clip.min.x - ov.min.x) / CELL).floor().max(0.0)) as usize;
+    let last = (((clip.max.x - ov.min.x) / CELL).ceil().max(0.0) as usize).min(n);
+    let per_peak = tg_audio::read::PEAK_FRAMES as f64 / *rate as f64;
+    let wave = color.gamma_multiply(0.9);
+    for mi in first..last {
+        let (t0, t1) = rows.measure_times[mi];
+        let cell_x = ov.min.x + mi as f32 * CELL;
+        p.rect_filled(Rect::from_min_size(pos2(cell_x, ov.min.y), vec2(CELL - 2.0, 18.0)), 2.0, t.control_hover.gamma_multiply(0.35));
+        // three columns per cell
+        for c in 0..3 {
+            let a0 = t0 + (t1 - t0) * c as f64 / 3.0 - a.offset;
+            let a1 = t0 + (t1 - t0) * (c + 1) as f64 / 3.0 - a.offset;
+            if a1 <= 0.0 {
+                continue;
+            }
+            let (i0, i1) = ((a0.max(0.0) / per_peak) as usize, ((a1 / per_peak) as usize).max((a0.max(0.0) / per_peak) as usize + 1));
+            let Some(slice) = peaks.get(i0.min(peaks.len())..i1.min(peaks.len())) else { continue };
+            let amp = slice.iter().map(|&(lo, hi)| (hi as i32).max(-(lo as i32))).max().unwrap_or(0) as f32 / 32768.0;
+            if amp <= 0.0 {
+                continue;
+            }
+            let h = (amp.sqrt() * 9.0).max(0.5);
+            let xx = cell_x + 1.0 + c as f32 * 2.7;
+            p.line_segment([pos2(xx, cy - h), pos2(xx, cy + h)], Stroke::new(1.6, wave));
+        }
+    }
 }
 
 /// How one track row is shown.

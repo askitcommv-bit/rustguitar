@@ -32,6 +32,10 @@ pub struct ExportSpec {
     /// Tracks in the export, each with its stem file (`None` = only in the mix).
     pub tracks: Vec<(usize, Option<PathBuf>)>,
     pub click: Option<PathBuf>,
+    /// Audio tracks in the export, each with its stem file (`None` = only in
+    /// the mix), and the song time where `seq` starts.
+    pub audio: Vec<(crate::AudioClip, Option<PathBuf>)>,
+    pub audio_origin: f64,
     pub mix: Option<PathBuf>,
     pub container: Container,
     pub format: SampleFormat,
@@ -58,16 +62,32 @@ fn db(x: f32) -> f32 {
 /// `false` from it to cancel (written files are then removed).
 pub fn export_audio(spec: &ExportSpec, mut progress: impl FnMut(f32) -> bool) -> Result<ExportReport, String> {
     let soundfont = load_soundfont(&spec.soundfont)?;
+    // order: instrument tracks, audio tracks (both in the mix), then the click
     let mut sources: Vec<StemSource> = spec.tracks.iter().map(|(t, _)| StemSource::Track(*t)).collect();
+    sources.extend((0..spec.audio.len()).map(StemSource::Audio));
     if spec.click.is_some() {
         sources.push(StemSource::Click);
     }
+    let clips: Vec<crate::AudioClip> = spec.audio.iter().map(|a| at_rate(&a.0, spec.sample_rate)).collect();
+    let files: Vec<Option<&PathBuf>> = spec.tracks.iter().map(|t| t.1.as_ref()).chain(spec.audio.iter().map(|a| a.1.as_ref())).collect();
     if sources.is_empty() {
         return Err("Nothing to export: choose at least one track or the click.".into());
     }
-    let n_tracks = spec.tracks.len();
-    let new_renderer =
-        || OfflineRenderer::new(spec.seq.clone(), &soundfont, spec.sample_rate, &sources, spec.track_count, spec.range, spec.speed);
+    // stems that go into the mix: instrument and audio tracks
+    let n_tracks = spec.tracks.len() + spec.audio.len();
+    let new_renderer = || {
+        OfflineRenderer::new(
+            spec.seq.clone(),
+            &soundfont,
+            spec.sample_rate,
+            &sources,
+            spec.track_count,
+            spec.range,
+            spec.speed,
+            &clips,
+            spec.audio_origin,
+        )
+    };
     let mut bufs: Vec<Vec<f32>> = vec![Vec::with_capacity(BLOCK * 2); sources.len()];
     let mut mix = Vec::with_capacity(BLOCK * 2);
 
@@ -82,7 +102,7 @@ pub fn export_audio(spec: &ExportSpec, mut progress: impl FnMut(f32) -> bool) ->
         }
         frames_total += n;
         for (i, b) in bufs.iter().enumerate() {
-            let written = if i < n_tracks { spec.tracks[i].1.is_some() } else { true };
+            let written = if i < n_tracks { files[i].is_some() } else { true };
             if written {
                 peak = b.iter().fold(peak, |p, s| p.max(s.abs()));
             }
@@ -105,24 +125,24 @@ pub fn export_audio(spec: &ExportSpec, mut progress: impl FnMut(f32) -> bool) ->
 
     // pass 2: the same render, written with one gain for all
     let mut writers: Vec<Option<Box<dyn AudioWriter>>> = Vec::with_capacity(sources.len());
-    let mut files = Vec::new();
+    let mut written: Vec<PathBuf> = Vec::new();
     let open = |path: &PathBuf, files: &mut Vec<PathBuf>| -> Result<Box<dyn AudioWriter>, String> {
         let f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
         files.push(path.clone());
         tg_audio::create(f, spec.container, spec.format, spec.sample_rate, 2).map_err(|e| format!("{}: {e}", path.display()))
     };
     let result = (|| -> Result<(), String> {
-        for (_, path) in &spec.tracks {
+        for path in spec.tracks.iter().map(|t| &t.1).chain(spec.audio.iter().map(|a| &a.1)) {
             writers.push(match path {
-                Some(p) => Some(open(p, &mut files)?),
+                Some(p) => Some(open(p, &mut written)?),
                 None => None,
             });
         }
         if let Some(p) = &spec.click {
-            writers.push(Some(open(p, &mut files)?));
+            writers.push(Some(open(p, &mut written)?));
         }
         let mut mix_writer = match &spec.mix {
-            Some(p) => Some(open(p, &mut files)?),
+            Some(p) => Some(open(p, &mut written)?),
             None => None,
         };
         let mut r = new_renderer()?;
@@ -156,12 +176,24 @@ pub fn export_audio(spec: &ExportSpec, mut progress: impl FnMut(f32) -> bool) ->
     })();
     if let Err(e) = result {
         drop(writers);
-        for f in &files {
+        for f in &written {
             let _ = std::fs::remove_file(f);
         }
         return Err(e);
     }
-    Ok(ExportReport { files, seconds: frames_total as f64 / spec.sample_rate as f64, gain_db: db(gain), peak_db: db(peak * gain) })
+    Ok(ExportReport { files: written, seconds: frames_total as f64 / spec.sample_rate as f64, gain_db: db(gain), peak_db: db(peak * gain) })
+}
+
+/// An audio track at the export's sample rate (they are decoded at the
+/// output's rate; another rate would change their pitch).
+fn at_rate(clip: &crate::AudioClip, rate: u32) -> crate::AudioClip {
+    if clip.sample_rate == rate {
+        return clip.clone();
+    }
+    let f: Vec<f32> = clip.source.samples().iter().map(|&s| s as f32 / 32768.0).collect();
+    let resampled = tg_audio::read::resample(&f, clip.sample_rate, rate);
+    let s16: Vec<i16> = resampled.iter().map(|&v| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16).collect();
+    crate::AudioClip { source: Arc::new(tg_stretch::Source::new(s16, rate)), sample_rate: rate, ..clip.clone() }
 }
 
 /// The mix of the track stems (the click stays out of it).

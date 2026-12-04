@@ -10,6 +10,7 @@
 mod bits;
 mod flac;
 mod md5;
+pub mod read;
 mod wav;
 
 pub use flac::FlacWriter;

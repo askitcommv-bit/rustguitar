@@ -8,6 +8,7 @@ mod command;
 mod engine;
 pub mod export;
 mod midiport;
+mod mixer;
 pub mod offline;
 mod shared;
 mod synth;
@@ -16,6 +17,7 @@ mod trainer;
 pub use command::{Command, CountIn};
 pub use engine::Engine;
 pub use midiport::{is_system_synth, list_ports, system_synth_port};
+pub use mixer::{AudioClip, AudioSet};
 pub use shared::Shared;
 pub use trainer::{Amount, SpeedRamp, Trainer};
 
@@ -49,6 +51,8 @@ pub enum Status {
 
 pub struct Player {
     backend: Option<Backend>,
+    /// Audio tracks and their origin, re-sent when the output changes.
+    audio: (std::sync::Arc<[AudioClip]>, f64),
     link: Option<Link>,
     shared: Arc<Shared>,
     seq: Arc<Sequence>,
@@ -69,6 +73,7 @@ impl Player {
     pub fn new() -> Self {
         Player {
             backend: None,
+            audio: (std::sync::Arc::from(Vec::new()), 0.0),
             link: None,
             shared: Arc::new(Shared::new()),
             seq: Arc::new(Sequence::default()),
@@ -123,6 +128,7 @@ impl Player {
         let seq = self.seq.clone();
         self.send(Command::SetSequence { seq, position: Some(pos) });
         self.send(Command::SetSpeed(self.speed));
+        self.resend_audio();
     }
 
     pub fn status(&self) -> &Status {
@@ -156,6 +162,33 @@ impl Player {
         let ended = f != self.last_finished;
         self.last_finished = f;
         ended
+    }
+
+    /// The audio tracks to play with the song (see [`Command::SetAudio`]).
+    pub fn set_audio(&mut self, clips: Vec<AudioClip>, origin: f64) {
+        self.audio = (clips.into(), origin);
+        self.resend_audio();
+    }
+
+    /// Hand the audio tracks to the backend (with fresh stretchers built here,
+    /// off the audio thread).
+    fn resend_audio(&mut self) {
+        let set = AudioSet::new(self.audio.0.to_vec());
+        let origin = self.audio.1;
+        self.send(Command::SetAudio { set: Box::new(set), origin });
+    }
+
+    /// The output's sample rate (audio tracks are decoded at it).
+    pub fn sample_rate(&self) -> Option<u32> {
+        match &self.backend {
+            Some(Backend::Synth(b)) => Some(b.sample_rate),
+            _ => None,
+        }
+    }
+
+    /// Whether audio tracks can be heard (only the built-in synth mixes them).
+    pub fn plays_audio(&self) -> bool {
+        matches!(self.backend, Some(Backend::Synth(_)))
     }
 
     fn send(&mut self, cmd: Command) {

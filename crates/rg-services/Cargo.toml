@@ -9,6 +9,8 @@ license.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log.workspace = true
+# unpacking the FFmpeg download (same features as the format crates: nothing new is compiled)
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # HTTPS goes through the operating system (WinHTTP: system proxy, certificate store and TLS),
 # so no HTTP or TLS crate is compiled in.

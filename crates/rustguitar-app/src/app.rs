@@ -3,6 +3,7 @@
 //! contents in `app/menus.rs`.
 
 mod audio_export;
+mod audio_tracks;
 mod chords;
 mod chrome;
 mod lyrics;
@@ -12,6 +13,7 @@ mod print;
 mod tuner;
 
 pub use audio_export::AudioExportPrefs;
+pub use audio_tracks::SongAudio;
 pub use tuner::TunerPrefs;
 
 use crate::dialogs::{self, Dialog, DialogResult};
@@ -69,6 +71,8 @@ pub struct App {
     /// In-score lyric field (Y) and the Lyrics panel (Shift+Y), `app/lyrics.rs`.
     lyric_typing: Option<lyrics::LyricTyping>,
     lyrics_panel: lyrics::LyricsPanel,
+    /// Audio tracks (backing tracks, recordings), `app/audio_tracks.rs`.
+    audio: audio_tracks::AudioTracksState,
     /// File > Export > Audio, `app/audio_export.rs`.
     audio_export: audio_export::AudioExportWindow,
     /// Tools > Tuner (Ctrl+T), `app/tuner.rs`.
@@ -149,6 +153,7 @@ impl App {
             chord_editor: None,
             tuner: Default::default(),
             audio_export: Default::default(),
+            audio: Default::default(),
             #[cfg(feature = "snapshot")]
             snapshot: crate::snapshot::Snapshot::from_env(),
         };
@@ -206,6 +211,10 @@ impl App {
     }
 
     fn open_path(&mut self, path: &Path) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(audio_tracks::PROJECT_EXTENSION)) {
+            self.open_project(path);
+            return;
+        }
         let t = std::time::Instant::now();
         match tg_io::open(path) {
             Ok(song) => {
@@ -217,6 +226,7 @@ impl App {
                     song.headers.len()
                 );
                 self.load_song(song, Some(path.to_path_buf()));
+                self.restore_audio();
                 self.settings.add_recent(path);
                 self.notify(summary, false);
             }
@@ -225,7 +235,9 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        let mut d = rfd::FileDialog::new().add_filter("Songs", tg_io::OPEN_EXTENSIONS).add_filter("All files", &["*"]);
+        let mut d = rfd::FileDialog::new()
+            .add_filter("Songs and projects", &[tg_io::OPEN_EXTENSIONS, &[audio_tracks::PROJECT_EXTENSION]].concat())
+            .add_filter("All files", &["*"]);
         if let Some(dir) = &self.settings.last_dir {
             d = d.set_directory(dir);
         }
@@ -295,7 +307,10 @@ impl App {
 
     fn after_discard(&mut self, then: AfterDiscard) {
         match then {
-            AfterDiscard::New => self.load_song(Song::new_default(), None),
+            AfterDiscard::New => {
+                self.load_song(Song::new_default(), None);
+                self.restore_audio();
+            }
             AfterDiscard::Open(Some(p)) => self.open_path(&p),
             AfterDiscard::Open(None) => self.open_dialog(),
             AfterDiscard::Quit => self.allow_close = true,
@@ -614,6 +629,8 @@ impl App {
             PanelAction::TrackSolo(t, on) => {
                 self.doc.tweak(|s| s.tracks[t].solo = on);
                 self.playback.update_tracks(&self.doc.song);
+                // a soloed instrument silences unsoloed audio tracks too
+                self.audio.dirty = true;
             }
             PanelAction::ChannelVolume(id, v) => {
                 self.doc.tweak(|s| {
@@ -637,6 +654,12 @@ impl App {
             PanelAction::MoveTrack { from, to } => self.move_track(from, to),
             PanelAction::RemoveTrack(t) => self.remove_track(t),
             PanelAction::ShowInMultiTrack(t, show) => self.show_in_multi_track(t, show),
+            PanelAction::AddAudioTrack => self.import_audio_dialog(),
+            PanelAction::AudioVolume(i, v) => self.edit_audio(i, |r| r.volume = v),
+            PanelAction::AudioMute(i, on) => self.edit_audio(i, |r| r.mute = on),
+            PanelAction::AudioSolo(i, on) => self.edit_audio(i, |r| r.solo = on),
+            PanelAction::AudioEdit(i) => self.audio.editing = Some(i),
+            PanelAction::AudioRemove(i) => self.remove_audio_track(i),
             PanelAction::InsertBeat => self.editor.insert_beat(&mut self.doc),
             PanelAction::DeleteNote => self.editor.delete_note(&mut self.doc),
         }
@@ -892,6 +915,11 @@ impl App {
                 "chord" => self.open_chord_editor(),
                 "tuner" => self.toggle_tuner(),
                 "audio" => self.open_audio_export(),
+                "ffmpeg-offer" => self.audio.ffmpeg_prompt = Some(audio_tracks::NeedsFfmpeg::Import(Vec::new())),
+                a if a.starts_with("import:") => {
+                    self.import_audio(vec![PathBuf::from(&a[7..])]);
+                    self.audio.editing = Some(0);
+                }
                 a if a.starts_with("hide:") => {
                     if let Ok(t) = a[5..].parse::<usize>() {
                         self.show_in_multi_track(t, false);
@@ -962,6 +990,7 @@ impl eframe::App for App {
         }
 
         self.poll_printing(ctx);
+        self.audio_tracks_tick(ctx);
         // delayed update check; closing to install a downloaded update
         self.services.tick(ctx);
         // SoundFont downloads finish even with their window closed
@@ -979,7 +1008,16 @@ impl eframe::App for App {
         // files dropped on the window
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-        if let Some(p) = dropped.into_iter().next() {
+        // dropped audio files become audio tracks; a song or project opens
+        let (audio, other): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| tg_audio::read::IMPORT_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+        });
+        if !audio.is_empty() {
+            self.import_audio(audio);
+        }
+        if let Some(p) = other.into_iter().next() {
             self.guard_discard(AfterDiscard::Open(Some(p)));
         }
         let title = crate::build_info::window_title(Some(&self.doc.title()));
@@ -1014,8 +1052,14 @@ impl eframe::App for App {
             .min_size(64.0)
             .frame(bar(12, 8))
             .show(ui, |ui| {
-                let hidden = self.score.hidden.clone();
-                panels::tracks(ui, &song, self.editor.caret.track, self.editor.caret.measure, play.map(|p| p.0), &hidden, &mut actions)
+                let view = panels::TrackListView {
+                    selected: self.editor.caret.track,
+                    caret_measure: self.editor.caret.measure,
+                    playing_measure: play.map(|p| p.0),
+                    hidden: self.score.hidden.clone(),
+                    audio: self.audio_rows(&song),
+                };
+                panels::tracks(ui, &song, &view, &mut actions)
             })
             .inner;
         self.score.measure_preview(&ctx, &song, self.doc.revision, hovered_measure, self.settings.dark);
@@ -1109,6 +1153,8 @@ impl eframe::App for App {
         self.chord_editor_window(&ctx);
         self.tuner_window(&ctx);
         self.audio_export_window(&ctx);
+        self.ffmpeg_window(&ctx);
+        self.audio_track_window(&ctx);
         if let Some(a) =
             self.print.show(&ctx, &song, self.doc.revision, &mut self.settings.print, self.settings.dark, self.score.music_font)
         {

@@ -11,6 +11,7 @@
 //! (the app passes "repaint the window"). HTTPS uses Windows WinHTTP ([`http`]), so there is no
 //! HTTP or TLS crate in the build; on other platforms the requests fail quietly.
 
+pub mod ffmpeg;
 pub mod http;
 pub mod install;
 pub mod release;

@@ -68,7 +68,8 @@ online features stay quiet. The state files live in the app's data folder (`%APP
 | `tg-pdf` | Minimal PDF writer: vector pages, subset-embedded TrueType text shaped like egui's (selectable and searchable) |
 | `tg-chords` | Chord naming, spelling, parsing, playable voicings for any tuning, fingering and barres |
 | `tg-tuner` | Microphone capture and pitch detection for the tuner |
-| `tg-audio` | WAV and FLAC writers (streaming, dithered, MD5-verified FLAC) |
+| `tg-audio` | WAV and FLAC writers (streaming, dithered, MD5-verified FLAC), WAV reading, FFmpeg decode/encode |
+| `tg-stretch` | Real-time pitch-preserving time-stretching for audio tracks (phase vocoder with phase locking and transient lock) |
 | `tg-io` | Format detection and dispatch, atomic saving |
 | `formats/tg-format-gtp` | Guitar Pro 3/4/5 reader, GP5 writer |
 | `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader |
@@ -134,6 +135,23 @@ The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `pa
   to -1 dBFS when normalising.
 * The same engine as playback renders offline, one synth per stem in parallel: the 43-second demo exports 6 WAV files in
   1.3 s. The FLAC encoder is part of the app (`tg-audio`), so no codec is downloaded or installed.
+
+## Audio tracks: play along with a recording
+
+* **File → Import audio track** (or "+ Audio track" in the track list, or drop a file on the window) adds a backing track
+  or your own recording that plays in sync with the tab. It gets a row in the track list with its waveform laid under the
+  measure grid, volume, mute and solo.
+* **Practise slower with the pitch kept:** at any playback speed the audio is time-stretched in real time (`tg-stretch`, a
+  phase vocoder with phase locking and transient handling), so a backing track at 70% stays in tune with your guitar. It
+  follows seeks, loops and the speed trainer.
+* **Line it up:** double-click the row for the offset (with ±10 ms / ±100 ms nudges) and "Bar 1 is here", pressed while it
+  plays on the first beat of bar 1.
+* **Kept with the song:** a song's audio tracks come back when it is opened again; **File → Save project** writes a small
+  `.rgproj` with the tab and its audio files (relative paths), to move everything to another computer.
+* **No codecs in the app:** WAV opens directly. MP3, FLAC, AAC/M4A, OGG and Opus open through FFmpeg, which RustGuitar
+  offers to download the first time it is needed (the LGPL build from FFmpeg-Builds on GitHub, about 80 MB, checked against
+  its published SHA-256 and kept in `%LOCALAPPDATA%\RustGuitar\ffmpeg`). An `ffmpeg.exe` you already have works too.
+  The same FFmpeg adds MP3, AAC, OGG and Opus to File → Export → Audio.
 
 ## Chords, lyrics and the tuner
 

@@ -22,6 +22,9 @@ pub enum StemSource {
     Track(usize),
     /// The metronome click alone.
     Click,
+    /// An audio track (index into the clips given to [`OfflineRenderer::new`]),
+    /// time-stretched like in playback.
+    Audio(usize),
 }
 
 /// After the music stops, render until every stem is this quiet (-80 dBFS)
@@ -32,7 +35,11 @@ const MAX_TAIL_SECONDS: f64 = 6.0;
 
 struct Voice {
     engine: Engine,
-    synth: Box<Synthesizer>,
+    /// The synth (instrument and click stems).
+    synth: Option<Box<Synthesizer>>,
+    /// An audio track and its stretcher (audio stems), with the song time
+    /// where the sequence starts.
+    audio: Option<(crate::AudioClip, Box<tg_stretch::Stretcher>, f64)>,
     left: Vec<f32>,
     right: Vec<f32>,
     pending: Vec<(usize, MidiMessage)>,
@@ -43,6 +50,10 @@ impl Voice {
     /// music stops at that frame (notes released) and the rest is tail.
     /// Returns the block's peak.
     fn block(&mut self, frames: usize, stop_at: Option<usize>, sr: f64, out: &mut Vec<f32>) -> f32 {
+        if self.audio.is_some() {
+            return self.audio_block(frames, stop_at, sr, out);
+        }
+        let Some(synth) = self.synth.as_mut() else { return 0.0 };
         let pending = &mut self.pending;
         pending.clear();
         let play = stop_at.unwrap_or(frames);
@@ -62,15 +73,53 @@ impl Voice {
         let mut cursor = 0;
         for (frame, m) in pending.iter() {
             if *frame > cursor {
-                self.synth.render(&mut self.left[cursor..*frame], &mut self.right[cursor..*frame]);
+                synth.render(&mut self.left[cursor..*frame], &mut self.right[cursor..*frame]);
                 cursor = *frame;
             }
             let (b, _) = m.to_bytes();
-            self.synth.process_midi_message((b[0] & 0x0F) as i32, (b[0] & 0xF0) as i32, b[1] as i32, b[2] as i32);
+            synth.process_midi_message((b[0] & 0x0F) as i32, (b[0] & 0xF0) as i32, b[1] as i32, b[2] as i32);
         }
         if cursor < frames {
-            self.synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
+            synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
         }
+        self.interleave(frames, out)
+    }
+
+    /// An audio stem: the stretcher follows the engine's position, exactly
+    /// as the live mixer does, and fades out where the music stops.
+    fn audio_block(&mut self, frames: usize, stop_at: Option<usize>, sr: f64, out: &mut Vec<f32>) -> f32 {
+        let pos = self.engine.position();
+        let speed = self.engine.speed();
+        let play = stop_at.unwrap_or(frames).min(frames);
+        if play > 0 {
+            self.engine.advance(play as f64 / sr, &mut |_, _| {});
+        }
+        if stop_at.is_some() {
+            self.engine.apply(Command::Stop, &mut |_, _| {});
+        }
+        if self.left.len() < frames {
+            self.left.resize(frames, 0.0);
+            self.right.resize(frames, 0.0);
+        }
+        let Some((clip, st, origin)) = self.audio.as_mut() else { return 0.0 };
+        let rate = clip.sample_rate as f64;
+        let playing = self.engine.is_playing() || stop_at.is_some();
+        if play > 0 && playing {
+            let cue = tg_stretch::Cue { position: (pos + *origin - clip.offset) * rate, speed };
+            st.process(&clip.source, Some(cue), &mut self.left[..play], &mut self.right[..play]);
+        }
+        if play < frames || !playing {
+            let from = if playing { play } else { 0 };
+            st.process(&clip.source, None, &mut self.left[from..frames], &mut self.right[from..frames]);
+        }
+        let g = clip.gain;
+        for v in self.left[..frames].iter_mut().chain(self.right[..frames].iter_mut()) {
+            *v *= g;
+        }
+        self.interleave(frames, out)
+    }
+
+    fn interleave(&self, frames: usize, out: &mut Vec<f32>) -> f32 {
         out.clear();
         let mut peak = 0.0f32;
         for f in 0..frames {
@@ -105,7 +154,10 @@ pub fn load_soundfont(path: &std::path::Path) -> Result<Arc<SoundFont>, String> 
 
 impl OfflineRenderer {
     /// Render `seq` from `start` to `end` (seconds of the sequence) at
-    /// `speed`, one stem per source. `track_count` is the song's track count.
+    /// `speed`, one stem per source. `track_count` is the song's track count;
+    /// `audio` are the audio tracks `StemSource::Audio` refers to, and
+    /// `audio_origin` the song time where `seq` starts.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         seq: Arc<Sequence>,
         soundfont: &Arc<SoundFont>,
@@ -114,6 +166,8 @@ impl OfflineRenderer {
         track_count: usize,
         (start, end): (f64, f64),
         speed: f64,
+        audio: &[crate::AudioClip],
+        audio_origin: f64,
     ) -> Result<Self, String> {
         let speed = speed.clamp(0.1, 4.0);
         let mut settings = SynthesizerSettings::new(sample_rate as i32);
@@ -121,8 +175,18 @@ impl OfflineRenderer {
         settings.enable_reverb_and_chorus = true;
         let mut voices = Vec::with_capacity(sources.len());
         for &source in sources {
-            let mut synth = Box::new(Synthesizer::new(soundfont, &settings).map_err(|e| format!("{e:?}"))?);
-            synth.set_master_volume(0.5);
+            let (synth, audio) = match source {
+                StemSource::Audio(i) => {
+                    let clip = audio.get(i).ok_or("unknown audio track")?.clone();
+                    let st = Box::new(tg_stretch::Stretcher::new(clip.sample_rate));
+                    (None, Some((clip, st, audio_origin)))
+                }
+                _ => {
+                    let mut synth = Box::new(Synthesizer::new(soundfont, &settings).map_err(|e| format!("{e:?}"))?);
+                    synth.set_master_volume(0.5);
+                    (Some(synth), None)
+                }
+            };
             let mut engine = Engine::new(Arc::new(Shared::new()));
             let mut drop_all = |_: f64, _: MidiMessage| {};
             engine.apply(Command::SetSequence { seq: seq.clone(), position: Some(start) }, &mut drop_all);
@@ -130,7 +194,7 @@ impl OfflineRenderer {
             engine.apply(Command::SetTracks(mask.into()), &mut drop_all);
             engine.apply(Command::SetMetronome(source == StemSource::Click), &mut drop_all);
             engine.apply(Command::SetSpeed(speed), &mut drop_all);
-            voices.push(Voice { engine, synth, left: Vec::new(), right: Vec::new(), pending: Vec::new() });
+            voices.push(Voice { engine, synth, audio, left: Vec::new(), right: Vec::new(), pending: Vec::new() });
         }
         let mut r = OfflineRenderer {
             voices,
@@ -148,9 +212,10 @@ impl OfflineRenderer {
         for v in &mut r.voices {
             let mut first = Vec::new();
             v.engine.apply(Command::Play { from: Some(start), count_in: None }, &mut |_, m| first.push((0usize, m)));
+            let Some(synth) = v.synth.as_mut() else { continue };
             for (_, m) in first {
                 let (b, _) = m.to_bytes();
-                v.synth.process_midi_message((b[0] & 0x0F) as i32, (b[0] & 0xF0) as i32, b[1] as i32, b[2] as i32);
+                synth.process_midi_message((b[0] & 0x0F) as i32, (b[0] & 0xF0) as i32, b[1] as i32, b[2] as i32);
             }
         }
         Ok(r)

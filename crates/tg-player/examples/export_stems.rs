@@ -6,6 +6,13 @@ use std::sync::Arc;
 use tg_audio::{Container, SampleFormat};
 use tg_player::export::{ExportSpec, export_audio};
 
+/// Optional 6th argument: a 48 kHz WAV to include as an audio track.
+fn audio_clip(a: &[String]) -> Option<tg_player::AudioClip> {
+    let d = tg_audio::read::read_wav(std::path::Path::new(a.get(6)?), 48_000).ok()?;
+    let source = Arc::new(tg_stretch::Source::new(d.samples.clone(), 48_000));
+    Some(tg_player::AudioClip { source, sample_rate: 48_000, offset: 0.0, gain: 1.0 })
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 4 {
@@ -29,6 +36,8 @@ fn main() {
         speed,
         tracks,
         click: Some(dir.join(format!("click.{ext}"))),
+        audio: audio_clip(&a).map(|c| vec![(c, Some(dir.join(format!("audio.{ext}"))))]).unwrap_or_default(),
+        audio_origin: 0.0,
         mix: Some(dir.join(format!("mix.{ext}"))),
         container,
         format: SampleFormat::Int24,

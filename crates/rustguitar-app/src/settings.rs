@@ -38,6 +38,10 @@ pub struct Settings {
     pub audio_export: crate::app::AudioExportPrefs,
     /// The user's own tuning presets (Track properties).
     pub tuning_presets: Vec<crate::tunings::CustomTuning>,
+    /// An ffmpeg.exe the user pointed to (instead of downloading one).
+    pub ffmpeg_path: Option<PathBuf>,
+    /// Audio tracks remembered per song file.
+    pub song_audio: crate::app::SongAudio,
     pub last_dir: Option<PathBuf>,
 }
 
@@ -68,6 +72,8 @@ impl Default for Settings {
             tuner: Default::default(),
             audio_export: Default::default(),
             tuning_presets: Vec::new(),
+            ffmpeg_path: None,
+            song_audio: Default::default(),
             last_dir: None,
         }
     }
@@ -110,6 +116,16 @@ impl Settings {
             }
         }
         None
+    }
+
+    /// The per-user *local* data folder (`%LOCALAPPDATA%\RustGuitar`):
+    /// large downloads (SoundFonts, FFmpeg) that shouldn't roam.
+    pub fn local_data_dir() -> PathBuf {
+        #[cfg(windows)]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) {
+            return local.join(crate::build_info::NAME);
+        }
+        crate::product::data_dir()
     }
 
     /// Where downloaded SoundFonts go: the per-user *local* data folder

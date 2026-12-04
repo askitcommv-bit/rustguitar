@@ -1,0 +1,8 @@
+[package]
+name = "tg-stretch"
+description = "Real-time, pitch-preserving time-stretching of in-memory stereo audio with random access (no dependencies)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -35,4 +35,12 @@ pub enum Command {
     Immediate(MidiMessage),
     /// Release everything and reset pitch wheels.
     Panic,
+    /// The audio tracks to play with the song. `origin` is the song time
+    /// (seconds of the full song) where the current sequence starts: 0, or
+    /// the loop's start when a loop has its own sequence. Only the built-in
+    /// synth plays audio tracks.
+    SetAudio {
+        set: Box<crate::AudioSet>,
+        origin: f64,
+    },
 }

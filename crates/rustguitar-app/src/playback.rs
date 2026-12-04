@@ -126,6 +126,12 @@ pub struct Playback {
     /// Notes sounding for a preview: when they started, how long they
     /// last, and their (channel, key).
     preview: Option<PreviewNotes>,
+    /// Audio tracks (as the player plays them), whether one is soloed, and
+    /// the song time where the current sequence starts (a loop's own
+    /// sequence starts at the loop).
+    audio_clips: Vec<tg_player::AudioClip>,
+    audio_solo: bool,
+    audio_origin: f64,
 }
 
 impl Playback {
@@ -166,6 +172,9 @@ impl Playback {
             last_build_ms: 0.0,
             last_request: Instant::now(),
             preview: None,
+            audio_clips: Vec::new(),
+            audio_solo: false,
+            audio_origin: 0.0,
         }
     }
 
@@ -219,6 +228,10 @@ impl Playback {
             self.built_range = r.opts_range;
             let pos = if fresh { Some(0.0) } else { pos };
             self.player.set_sequence(r.seq, pos);
+            if !self.audio_clips.is_empty() {
+                self.audio_origin = self.origin_for(song, r.opts_range);
+                self.player.set_audio(self.audio_clips.clone(), self.audio_origin);
+            }
             self.apply_loop(song, pos);
             if let Some(Pending::Play { measure, tick }) = self.pending.take() {
                 self.start_at(song, measure, tick);
@@ -417,9 +430,62 @@ impl Playback {
         }
     }
 
+    /// The audio tracks to play with the song. `audio_solo`: an audio track
+    /// is soloed, which silences every unsoloed instrument track too.
+    pub fn set_audio(&mut self, clips: Vec<tg_player::AudioClip>, audio_solo: bool) {
+        self.audio_solo = audio_solo;
+        self.audio_clips = clips;
+        self.player.set_audio(self.audio_clips.clone(), self.audio_origin);
+    }
+
+    /// Song time where an export's sequence starts (the loop's first measure
+    /// for a loop export).
+    pub fn export_origin(&self, song: &Song, loop_only: bool) -> f64 {
+        match (loop_only, self.loop_region) {
+            (true, Some(region)) => self.origin_for(song, Some(region.measure_range())),
+            _ => 0.0,
+        }
+    }
+
+    /// Song time (seconds) where the current sequence starts.
+    pub fn audio_origin(&self) -> f64 {
+        self.audio_origin
+    }
+
+    /// The output's sample rate (audio tracks are decoded at it).
+    pub fn output_sample_rate(&self) -> u32 {
+        self.player.sample_rate().unwrap_or(48_000)
+    }
+
+    /// Start and end (seconds, first time through, at full speed) of every
+    /// measure, to lay audio waveforms under the measure grid.
+    pub fn measure_times(&self, song: &Song) -> Vec<(f64, f64)> {
+        let full = build(song, &BuildOptions { transpose: self.transpose, range: None });
+        song.headers
+            .iter()
+            .enumerate()
+            .map(|(m, h)| {
+                let start = full.expanded_tick(&song.headers, m, h.start, 0);
+                let end = start.map(|s| s + h.length());
+                match (start, end) {
+                    (Some(s), Some(e)) => (full.tempo_map.seconds_at(s), full.tempo_map.seconds_at(e)),
+                    _ => (0.0, 0.0),
+                }
+            })
+            .collect()
+    }
+
+    /// Song time of the first measure of `range` (0 for the whole song).
+    fn origin_for(&self, song: &Song, range: Option<(usize, usize)>) -> f64 {
+        let Some((first, _)) = range else { return 0.0 };
+        let Some(h) = song.headers.get(first) else { return 0.0 };
+        let full = build(song, &BuildOptions { transpose: self.transpose, range: None });
+        full.expanded_tick(&song.headers, first, h.start, 0).map_or(0.0, |t| full.tempo_map.seconds_at(t))
+    }
+
     /// Mute/solo resolution, applied live.
     pub fn update_tracks(&mut self, song: &Song) {
-        let any_solo = song.tracks.iter().any(|t| t.solo);
+        let any_solo = song.tracks.iter().any(|t| t.solo) || self.audio_solo;
         let enabled = song.tracks.iter().map(|t| !t.mute && (!any_solo || t.solo)).collect();
         self.player.set_tracks(enabled);
     }
