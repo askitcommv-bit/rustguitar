@@ -52,6 +52,12 @@ pub struct ScorePainter<'a> {
 
 impl ScorePainter<'_> {
     pub fn system(&self, sys: &SystemLayout, marks: &Marks) {
+        self.system_in(sys, marks, None);
+    }
+
+    /// Draw only the measures that overlap `x0..x1` (layout x): a
+    /// single-line score can be thousands of measures wide.
+    pub fn system_in(&self, sys: &SystemLayout, marks: &Marks, visible: Option<(f32, f32)>) {
         let Some(first) = sys.measures.first() else { return };
         let x0 = first.x;
         let z = self.layout.zoom;
@@ -77,7 +83,7 @@ impl ScorePainter<'_> {
                 staff: si,
                 music_font: self.style.music_font,
             };
-            ctx.system(sys, marks, si == 0);
+            ctx.system(sys, marks, si == 0, visible);
             if self.layout.label_width > 0.0 {
                 ctx.track_label(sys.y, self.layout.margin_x, self.layout.label_width, marks.current_track == Some(staff.track));
             }
@@ -87,6 +93,32 @@ impl ScorePainter<'_> {
         if self.layout.staves.len() > 1 {
             let x = x0 - 4.0 * z;
             self.canvas.line(self.p(x, sys.y + top), self.p(x, sys.y + bottom), 2.0 * z, pal.ink);
+        }
+    }
+
+    /// Track names pinned at layout x `x` (the left edge of the view when a
+    /// single-line score is scrolled), over a strip of paper.
+    pub fn sticky_labels(&self, sys: &SystemLayout, x: f32, marks: &Marks) {
+        let w = self.layout.label_width;
+        if w <= 0.0 {
+            return;
+        }
+        let pal = self.style.palette;
+        let r = Rect::from_min_max(self.p(x, sys.y), self.p(x + w, sys.y + self.layout.system_height));
+        self.canvas.fill_rect(r, 0.0, pal.paper);
+        self.canvas.line(self.p(x + w, sys.y), self.p(x + w, sys.y + self.layout.system_height), 1.0, pal.staff.faded(0.5));
+        for (si, staff) in self.layout.staves.iter().enumerate() {
+            let ctx = Ctx {
+                canvas: self.canvas,
+                origin: self.origin,
+                m: &staff.metrics,
+                pal,
+                song: self.song,
+                track: staff.track,
+                staff: si,
+                music_font: self.style.music_font,
+            };
+            ctx.track_label(sys.y, x + 4.0 * self.layout.zoom, w, marks.current_track == Some(staff.track));
         }
     }
 
@@ -185,13 +217,21 @@ impl<'a> Ctx<'a> {
         self.canvas.fill_rect(r, 0.0, self.pal.select);
     }
 
-    fn system(&self, sys: &SystemLayout, marks: &Marks, first_staff: bool) {
+    fn system(&self, sys: &SystemLayout, marks: &Marks, first_staff: bool, visible: Option<(f32, f32)>) {
         let m = self.m;
         let y = sys.y;
         let Some(first) = sys.measures.first() else { return };
         let last = sys.measures.last().expect("non-empty");
-        let x0 = first.x;
-        let x1 = last.right();
+        // the measures in view (all of them on a page)
+        let (vx0, vx1) = visible.unwrap_or((f32::MIN, f32::MAX));
+        let from = sys.measures.partition_point(|ml| ml.right() < vx0);
+        let to = sys.measures.partition_point(|ml| ml.x <= vx1);
+        let shown = &sys.measures[from..to.max(from)];
+        let (Some(first_shown), Some(last_shown)) = (shown.first(), shown.last()) else { return };
+        let x0 = first_shown.x;
+        let x1 = last_shown.right();
+        let starts_line = first_shown.index == first.index;
+        let ends_line = last_shown.index == last.index;
         let ink = self.pal.ink;
         let staff = self.pal.staff;
 
@@ -206,6 +246,8 @@ impl<'a> Ctx<'a> {
                 let ly = y + m.string_y(s);
                 self.line((x0, ly), (x1, ly), 1.0, staff);
             }
+        }
+        if m.show_tab && starts_line {
             // "TAB" clef
             let mid = y + (m.tab_top + m.tab_bottom()) / 2.0;
             let x = x0 + 8.0 * self.z();
@@ -215,8 +257,11 @@ impl<'a> Ctx<'a> {
             }
         }
 
-        for (k, ml) in sys.measures.iter().enumerate() {
-            self.measure(ml, y, k == 0, first_staff, marks);
+        for ml in shown {
+            self.measure(ml, y, ml.index == first.index, first_staff, marks);
+        }
+        if !ends_line {
+            return;
         }
         // final barline of the system
         self.barline(x1, y, ink, 1.0);

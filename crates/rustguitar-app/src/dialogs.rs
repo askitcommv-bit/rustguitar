@@ -390,4 +390,5 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+T", "Tuner"),
     ("Ctrl+M", "Toggle metronome"),
     ("Ctrl+wheel", "Zoom"),
+    ("Wheel / Shift+wheel", "Scroll sideways in horizontal view"),
 ];

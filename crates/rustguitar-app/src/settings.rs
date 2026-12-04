@@ -15,6 +15,8 @@ pub struct Settings {
     pub show_lyrics: bool,
     /// Chord diagrams above the staff (names are always shown).
     pub chord_diagrams: bool,
+    /// The score on one line, scrolling sideways.
+    pub horizontal: bool,
     pub show_fretboard: bool,
     /// The edit panel (durations, effects...) on the left.
     pub show_inspector: bool,
@@ -44,6 +46,7 @@ impl Default for Settings {
             show_tab: true,
             show_lyrics: true,
             chord_diagrams: false,
+            horizontal: false,
             show_fretboard: true,
             show_inspector: true,
             trainer: TrainerSettings::default(),

@@ -329,6 +329,8 @@ impl App {
         ui.checkbox(&mut self.score.show_lyrics, "Lyrics");
         ui.checkbox(&mut self.score.chord_diagrams, "Chord diagrams");
         ui.checkbox(&mut self.score.multi_track, "All tracks (multi-track)");
+        ui.checkbox(&mut self.score.horizontal, "Horizontal scrolling (one line)")
+            .on_hover_text("The whole score on one line: the wheel scrolls sideways and playback follows across");
         ui.separator();
         ui.checkbox(&mut self.settings.show_inspector, "Edit panel");
         ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys)");

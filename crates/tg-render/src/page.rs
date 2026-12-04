@@ -140,6 +140,7 @@ impl Pages {
             show_tab: options.tab,
             show_lyrics: options.lyrics,
             chord_diagrams: options.diagrams_in_score,
+            single_line: false,
         };
         let layout = layout_tracks(song, &tracks, lopts);
 

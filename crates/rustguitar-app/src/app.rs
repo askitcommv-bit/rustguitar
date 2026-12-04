@@ -98,6 +98,7 @@ impl App {
         score.show_tab = settings.show_tab;
         score.show_lyrics = settings.show_lyrics;
         score.chord_diagrams = settings.chord_diagrams;
+        score.horizontal = settings.horizontal;
         score.multi_track = settings.multi_track;
         score.follow = settings.follow;
 
@@ -849,6 +850,7 @@ impl App {
             match a.trim() {
                 "multi" => self.score.multi_track = true,
                 "diagrams" => self.score.chord_diagrams = true,
+                "horizontal" => self.score.horizontal = true,
                 "tab-only" => self.score.show_notation = false,
                 "lyrics-panel" => self.open_lyrics_panel(),
                 "print" => self.open_print(),
@@ -1099,6 +1101,7 @@ impl eframe::App for App {
         self.settings.show_tab = self.score.show_tab;
         self.settings.show_lyrics = self.score.show_lyrics;
         self.settings.chord_diagrams = self.score.chord_diagrams;
+        self.settings.horizontal = self.score.horizontal;
         self.settings.multi_track = self.score.multi_track;
         self.settings.follow = self.score.follow;
         self.settings.metronome = self.playback.metronome;

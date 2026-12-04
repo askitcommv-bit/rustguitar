@@ -44,6 +44,7 @@ struct LayoutKey {
     tab: bool,
     lyrics: bool,
     diagrams: bool,
+    single_line: bool,
 }
 
 pub struct ScoreView {
@@ -53,6 +54,8 @@ pub struct ScoreView {
     pub show_tab: bool,
     pub show_lyrics: bool,
     pub chord_diagrams: bool,
+    /// The whole score on one line, scrolling sideways.
+    pub horizontal: bool,
     pub follow: bool,
     pub music_font: bool,
     /// Stack every track's staff in each system.
@@ -118,6 +121,7 @@ impl ScoreView {
             show_tab: true,
             show_lyrics: true,
             chord_diagrams: false,
+            horizontal: false,
             follow: true,
             music_font,
             multi_track: false,
@@ -133,12 +137,14 @@ impl ScoreView {
         let key = LayoutKey {
             revision,
             track: (!self.multi_track).then_some(track),
-            width: width as i32,
+            // one line ignores the window width: resizing needs no new layout
+            width: if self.horizontal { 0 } else { width as i32 },
             zoom: (self.zoom * 100.0) as i32,
             notation: self.show_notation,
             tab: self.show_tab || !self.show_notation,
             lyrics: self.show_lyrics,
             diagrams: self.chord_diagrams,
+            single_line: self.horizontal,
         };
         if self.cache.as_ref().map(|c| c.0 != key).unwrap_or(true) {
             let opts = LayoutOptions {
@@ -148,6 +154,7 @@ impl ScoreView {
                 show_tab: key.tab,
                 show_lyrics: key.lyrics,
                 chord_diagrams: key.diagrams,
+                single_line: key.single_line,
             };
             let tracks: Vec<usize> = match key.track {
                 Some(t) => vec![t],
@@ -170,16 +177,32 @@ impl ScoreView {
         // vertical extent of the caret's staff (for scrolling it into view)
         let caret_range = layout.staff_of(f.caret.track).map(|s| layout.staves[s].metrics.content_range());
 
+        let horizontal = self.horizontal;
+        // On one line the wheel scrolls sideways (unless the stacked tracks
+        // are taller than the view, where it keeps scrolling down; Shift+wheel
+        // always goes sideways).
+        if horizontal && layout.height <= ui.available_height() && ui.rect_contains_pointer(ui.max_rect()) {
+            ui.input_mut(|i| {
+                if i.smooth_scroll_delta.x == 0.0 {
+                    i.smooth_scroll_delta = vec2(i.smooth_scroll_delta.y, 0.0);
+                }
+            });
+        }
+        let content_w = if horizontal { layout.width.max(width) } else { width };
         egui::ScrollArea::both().auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-            let (resp, painter) = ui.allocate_painter(vec2(width, layout.height.max(viewport.height())), Sense::click_and_drag());
+            let (resp, painter) = ui.allocate_painter(vec2(content_w, layout.height.max(viewport.height())), Sense::click_and_drag());
             let origin = resp.rect.min;
             self.last_origin = Some(origin);
             painter.rect_filled(resp.rect, 0.0, crate::egui_canvas::color(style.palette.paper));
             let canvas = EguiCanvas::new(&painter);
             let page = ScorePainter { canvas: &canvas, layout: &layout, song: f.song, style, origin: tg_render::pt(origin.x, origin.y) };
             let marks = f.marks();
+            let visible = horizontal.then_some((viewport.min.x - 40.0, viewport.max.x + 40.0));
             for (_, sys) in layout.visible_systems(viewport.min.y, viewport.max.y) {
-                page.system(sys, &marks);
+                page.system_in(sys, &marks, visible);
+                if horizontal && viewport.min.x > layout.margin_x {
+                    page.sticky_labels(sys, viewport.min.x, &marks);
+                }
             }
 
             // playback cursor, across all staves
@@ -253,7 +276,17 @@ impl ScoreView {
             });
 
             // keep the playing line (or the caret after keyboard moves) in view
-            if f.playing && follow {
+            if f.playing && follow && horizontal {
+                // keep the cursor in the left part of the view, turning the page early
+                if let Some((x, _)) = f.play.and_then(|(m, t)| layout.x_for_tick(f.song, f.caret.track, m, t)) {
+                    let vw = viewport.width();
+                    if x < viewport.min.x + vw * 0.1 || x > viewport.max.x - vw * 0.25 {
+                        let left = x - vw * 0.2;
+                        let r = Rect::from_min_max(origin + vec2(left, viewport.min.y), origin + vec2(left + 1.0, viewport.min.y + 1.0));
+                        ui.scroll_to_rect(r, Some(egui::Align::Min));
+                    }
+                }
+            } else if f.playing && follow {
                 if let Some((sy, top, bottom)) = play_system {
                     let si = (sy / layout.system_height) as usize;
                     if self.last_play_system != Some(si) {
@@ -270,7 +303,7 @@ impl ScoreView {
                 {
                     let r = Rect::from_min_max(
                         origin + vec2(m.x, sys.y + top - 20.0),
-                        origin + vec2(m.right().min(width), sys.y + bottom + 20.0),
+                        origin + vec2(if horizontal { m.right() } else { m.right().min(width) }, sys.y + bottom + 20.0),
                     );
                     ui.scroll_to_rect(r, None);
                 }
@@ -368,6 +401,7 @@ impl ScoreView {
                 show_tab: key.tab,
                 show_lyrics: key.lyrics,
                 chord_diagrams: key.diagrams,
+                single_line: false,
             };
             self.preview.cache = Some((key, layout_measures(song, &[track], measure..measure + 1, opts)));
         }

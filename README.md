@@ -93,6 +93,9 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
   * Pasted content never starts tied to the note before it.
 * **View → All tracks** stacks every track's staff in each system. Measures share their widths and beats at the same tick line up across
   tracks (each measure is spaced on the union of its tracks' beat starts). Clicking a staff makes that track current.
+* **View → Horizontal scrolling** puts the whole score on one line at natural spacing, like Guitar Pro's horizontal view. The
+  wheel scrolls sideways (Shift+wheel too), playback keeps the cursor in the left part of the view, track names stay pinned at
+  the left edge, and only the measures in view are drawn, so a 2000-bar song scrolls as smoothly as a short one.
 * **Measure preview:** rest the pointer on a cell of any track in the track list's measure grid, and that measure appears in a small
   card, drawn by the score renderer. It waits 350 ms, so sweeping across the grid draws nothing. It lays out only that one measure
   (`tg_layout::layout_measures`), once per track, measure and edit.

@@ -24,11 +24,22 @@ pub struct LayoutOptions {
     pub show_lyrics: bool,
     /// Draw chord diagrams above the staff (tracks with chords only).
     pub chord_diagrams: bool,
+    /// The whole score on one line at natural widths (horizontal scrolling);
+    /// `width` and explicit line breaks are then ignored.
+    pub single_line: bool,
 }
 
 impl Default for LayoutOptions {
     fn default() -> Self {
-        LayoutOptions { width: 1000.0, zoom: 1.0, show_notation: true, show_tab: true, show_lyrics: true, chord_diagrams: false }
+        LayoutOptions {
+            width: 1000.0,
+            zoom: 1.0,
+            show_notation: true,
+            show_tab: true,
+            show_lyrics: true,
+            chord_diagrams: false,
+            single_line: false,
+        }
     }
 }
 
@@ -236,6 +247,9 @@ pub struct Layout {
     pub system_height: f32,
     pub systems: Vec<SystemLayout>,
     pub height: f32,
+    /// Right edge of the widest system plus the margin (the scrollable
+    /// width of a single-line layout).
+    pub width: f32,
     /// First measure laid out (a range layout starts later than 0).
     first: usize,
     /// (measure index - first) -> (system, position in system)
@@ -311,6 +325,7 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
         system_height,
         systems: Vec::new(),
         height: 0.0,
+        width: 0.0,
         first,
         index: Vec::new(),
     };
@@ -421,13 +436,13 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
         let w_first = n.fixed_first + n.stretch;
         let w = n.fixed + n.stretch;
         let add = if cur.is_empty() { w_first } else { w };
-        if !cur.is_empty() && cur_w + add > avail {
+        if !cur.is_empty() && cur_w + add > avail && !opts.single_line {
             lines.push(std::mem::take(&mut cur));
             cur_w = 0.0;
         }
         cur_w += if cur.is_empty() { w_first } else { w };
         cur.push(p);
-        if song.headers[first + p].line_break {
+        if song.headers[first + p].line_break && !opts.single_line {
             lines.push(std::mem::take(&mut cur));
             cur_w = 0.0;
         }
@@ -448,7 +463,10 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
         let last_line = li + 1 == line_count;
         let explicit_break = line.last().map(|&p| song.headers[first + p].line_break).unwrap_or(false);
         let target = avail - fixed;
-        let scale = if (last_line || explicit_break) && stretchable < target {
+        let scale = if opts.single_line {
+            // natural widths: nothing to fill
+            1.0
+        } else if (last_line || explicit_break) && stretchable < target {
             // don't stretch a short last line more than 30%
             (target / stretchable).min(1.3)
         } else if stretchable > 0.0 {
@@ -514,7 +532,8 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
         systems.push(SystemLayout { y: sy, measures });
     }
     let height = systems.len() as f32 * system_height + 40.0 * z;
-    Layout { systems, height, index, ..empty(staves) }
+    let width = systems.iter().filter_map(|s| s.measures.last()).map(|m| m.right()).fold(0.0, f32::max) + margin_x;
+    Layout { systems, height, width, index, ..empty(staves) }
 }
 
 /// Result of a hit test on the score.
@@ -759,6 +778,24 @@ mod tests {
         assert_eq!(l.hit_test(m.beat_x(0)[3], y).map(|h| (h.measure, h.beat)), Some((6, Some(3))));
         // out-of-range requests are empty, not a panic
         assert!(layout_measures(&s, &[0], 40..50, opts).systems.is_empty());
+    }
+
+    #[test]
+    fn single_line_keeps_every_measure_on_one_system() {
+        let mut s = song(300);
+        s.headers[10].line_break = true;
+        let opts = LayoutOptions { width: 800.0, single_line: true, ..Default::default() };
+        let l = layout_track(&s, 0, opts);
+        assert_eq!(l.systems.len(), 1);
+        assert_eq!(l.systems[0].measures.len(), 300);
+        assert!(l.width > 800.0 * 10.0, "much wider than the window: {}", l.width);
+        // natural widths: the window width changes nothing
+        assert_eq!(l.systems, layout_track(&s, 0, LayoutOptions { width: 1600.0, ..opts }).systems);
+        // hit testing and the play cursor work far along the line
+        let (sys, m) = l.measure(250).unwrap();
+        let y = sys.y + l.staves[0].metrics.string_y(2);
+        assert_eq!(l.hit_test(m.beat_x(0)[0], y).map(|h| h.measure), Some(250));
+        assert!(l.x_for_tick(&s, 0, 250, s.headers[250].start).is_some());
     }
 
     #[test]
