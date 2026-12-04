@@ -12,6 +12,7 @@ tg-format-gtp.workspace = true
 tg-format-gpif.workspace = true
 tg-format-tg.workspace = true
 tg-format-midi.workspace = true
+tg-format-musicxml.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

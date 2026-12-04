@@ -1,0 +1,9 @@
+[package]
+name = "tg-chords"
+description = "Chord recognition, naming and voicing generation for fretted instruments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true

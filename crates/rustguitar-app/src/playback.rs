@@ -123,7 +123,9 @@ pub struct Playback {
     pub transpose: i8,
     pub last_build_ms: f64,
     last_request: Instant,
-    preview: Option<(Instant, u8, u8)>,
+    /// Notes sounding for a preview: when they started, how long they
+    /// last, and their (channel, key).
+    preview: Option<PreviewNotes>,
 }
 
 impl Playback {
@@ -425,33 +427,67 @@ impl Playback {
 
     /// Play a single note immediately (feedback while entering frets).
     pub fn preview(&mut self, song: &Song, track: usize, string: u8, fret: u8) {
+        self.preview_notes(song, track, &[(string, fret)], Duration::from_millis(700));
+    }
+
+    /// Sound several (string, fret) notes of a track at once (a chord).
+    pub fn preview_notes(&mut self, song: &Song, track: usize, notes: &[(u8, u8)], hold: Duration) {
+        let Some(t) = song.tracks.get(track) else { return };
+        let percussion = song.track_is_percussion(track);
+        let keys: Vec<i32> = notes
+            .iter()
+            .map(
+                |&(string, fret)| {
+                    if percussion { fret as i32 } else { t.string_value(string).unwrap_or(0) as i32 + fret as i32 + t.offset as i32 }
+                },
+            )
+            .collect();
+        self.preview_keys(song, track, &keys, hold);
+    }
+
+    /// Sound MIDI keys on a track's instrument for `hold` (e.g. tuner
+    /// reference tones). Nothing sounds while the song plays.
+    pub fn preview_keys(&mut self, song: &Song, track: usize, keys: &[i32], hold: Duration) {
         if self.player.is_playing() {
             return;
         }
         let Some(t) = song.tracks.get(track) else { return };
+        self.stop_preview();
         let seq = self.player.sequence().clone();
         let route = seq.router.route(t.channel_id);
-        let percussion = song.track_is_percussion(track);
-        let key = if percussion { fret as i32 } else { t.string_value(string).unwrap_or(0) as i32 + fret as i32 + t.offset as i32 };
-        if !(0..=127).contains(&key) {
-            return;
+        let channel = if song.track_is_percussion(track) { 9 } else { route.main };
+        let keys: Vec<(u8, u8)> = keys.iter().filter(|k| (0..=127).contains(*k)).map(|&k| (channel, k as u8)).collect();
+        for &(channel, key) in &keys {
+            self.player.send_now(MidiMessage::NoteOn { channel, key, velocity: 100 });
         }
-        let key = key as u8;
-        let channel = if percussion { 9 } else { route.main };
-        self.player.send_now(MidiMessage::NoteOff { channel, key });
-        self.player.send_now(MidiMessage::NoteOn { channel, key, velocity: 100 });
-        self.preview = Some((Instant::now(), channel, key));
+        if !keys.is_empty() {
+            self.preview = Some(PreviewNotes { started: Instant::now(), hold, keys });
+        }
     }
 
-    /// Release the preview note after a short time.
-    pub fn tick_preview(&mut self) {
-        if let Some((t, channel, key)) = self.preview
-            && t.elapsed() > Duration::from_millis(700)
-        {
-            self.player.send_now(MidiMessage::NoteOff { channel, key });
-            self.preview = None;
+    /// Release preview notes now.
+    pub fn stop_preview(&mut self) {
+        if let Some(p) = self.preview.take() {
+            for (channel, key) in p.keys {
+                self.player.send_now(MidiMessage::NoteOff { channel, key });
+            }
         }
     }
+
+    /// Release the preview notes once their time is up.
+    pub fn tick_preview(&mut self) {
+        if self.preview.as_ref().is_some_and(|p| p.started.elapsed() > p.hold) {
+            self.stop_preview();
+        }
+    }
+}
+
+/// Preview notes sounding now.
+struct PreviewNotes {
+    started: Instant,
+    hold: Duration,
+    /// (channel, key)
+    keys: Vec<(u8, u8)>,
 }
 
 #[cfg(test)]

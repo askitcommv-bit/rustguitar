@@ -125,6 +125,30 @@ fn main() {
             d.beats.push(beat(s + i as Tick * e8, NoteValue::Eighth, &notes));
         }
     }
+    // chord symbols on the guitar's downbeats (E5/G5/A5/B5 riffs under Em, G, A, Bm shapes)
+    for mi in 0..measures {
+        let shape = match [0u8, 0, 3, 5, 0, 7, 5, 3][mi % 8] {
+            0 => ("Em", 1, [Some(0), Some(0), Some(0), Some(2), Some(2), Some(0)]),
+            3 => ("G", 1, [Some(3), Some(0), Some(0), Some(0), Some(2), Some(3)]),
+            5 => ("A", 1, [Some(0), Some(2), Some(2), Some(2), Some(0), None]),
+            _ => ("Bm", 2, [Some(2), Some(3), Some(4), Some(4), Some(2), None]),
+        };
+        if mi > 0 && [0u8, 0, 3, 5, 0, 7, 5, 3][mi % 8] == [0u8, 0, 3, 5, 0, 7, 5, 3][(mi - 1) % 8] {
+            continue;
+        }
+        if let Some(b) = song.tracks[0].measures[mi].beats.first_mut() {
+            b.chord = Some(Chord { name: shape.0.into(), first_fret: shape.1, strings: shape.2.to_vec() });
+        }
+    }
+    // lyrics on the piano, from the verse
+    song.tracks[3].lyrics = Lyrics {
+        from: 6,
+        text: "Hold the line and let it ring,
+ev-ery string a sto-ry told,
+we keep play-ing through the night,
+yeah!"
+            .into(),
+    };
     song.normalize();
 
     std::fs::create_dir_all(&out).expect("create out dir");

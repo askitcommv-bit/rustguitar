@@ -26,6 +26,20 @@ impl App {
         ui.menu_button("Measure", |ui| self.measure_menu(ui));
         ui.menu_button("Beat", |ui| self.beat_menu(ui));
         ui.menu_button("Player", |ui| self.player_menu(ui));
+        ui.menu_button("Tools", |ui| {
+            if item(ui, "Tuner…", "Ctrl+T") {
+                self.toggle_tuner();
+                ui.close();
+            }
+            if item(ui, "Chord editor…", "C") {
+                self.open_chord_editor();
+                ui.close();
+            }
+            if item(ui, "Lyrics…", "Shift+Y") {
+                self.open_lyrics_panel();
+                ui.close();
+            }
+        });
         ui.menu_button("View", |ui| self.view_menu(ui));
         ui.menu_button("Help", |ui| {
             if item(ui, "Keyboard shortcuts", "") {
@@ -71,12 +85,22 @@ impl App {
         if item(ui, "Save as…", "") {
             self.save(true);
         }
+        if item(ui, "Print…", "Ctrl+P") {
+            self.open_print();
+            ui.close();
+        }
         ui.menu_button("Export", |ui| {
             if item(ui, "MIDI (.mid)", "") {
                 self.export("mid", "MIDI");
             }
             if item(ui, "Guitar Pro 5 (.gp5)", "") {
                 self.export("gp5", "Guitar Pro 5");
+            }
+            if item(ui, "MusicXML (.musicxml)", "") {
+                self.export("musicxml", "MusicXML");
+            }
+            if item(ui, "PDF…", "") {
+                self.open_print();
             }
         });
         ui.separator();
@@ -165,6 +189,10 @@ impl App {
             self.remove_track(self.editor.caret.track);
         }
         ui.separator();
+        if item(ui, "Lyrics…", "Shift+Y") {
+            self.open_lyrics_panel();
+            ui.close();
+        }
         if item(ui, "Properties / tuning…", "") {
             self.open_track_dialog(self.editor.caret.track);
         }
@@ -209,6 +237,14 @@ impl App {
             self.editor.delete_note(&mut self.doc);
         }
         ui.separator();
+        if item(ui, "Chord…", "C") {
+            self.open_chord_editor();
+            ui.close();
+        }
+        if item(ui, "Type lyrics", "Y") {
+            self.start_lyric_typing();
+            ui.close();
+        }
         if item(ui, "Text…", "") {
             let text = self.doc.song.beat(self.editor.caret.beat_ref()).and_then(|b| b.text.clone()).unwrap_or_default();
             self.dialog = Some(Dialog::BeatText { text });
@@ -290,6 +326,8 @@ impl App {
     fn view_menu(&mut self, ui: &mut Ui) {
         ui.checkbox(&mut self.score.show_notation, "Standard notation");
         ui.checkbox(&mut self.score.show_tab, "Tablature");
+        ui.checkbox(&mut self.score.show_lyrics, "Lyrics");
+        ui.checkbox(&mut self.score.chord_diagrams, "Chord diagrams");
         ui.checkbox(&mut self.score.multi_track, "All tracks (multi-track)");
         ui.separator();
         ui.checkbox(&mut self.settings.show_inspector, "Edit panel");

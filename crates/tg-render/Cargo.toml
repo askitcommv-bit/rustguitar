@@ -1,0 +1,15 @@
+[package]
+name = "tg-render"
+description = "Score drawing independent of any output: one painter for the screen, PDF and the printer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true
+tg-layout.workspace = true
+tg-pdf.workspace = true
+tg-chords.workspace = true
+
+[dev-dependencies]
+tg-io.workspace = true

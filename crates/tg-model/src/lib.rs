@@ -6,6 +6,7 @@
 pub mod edit;
 pub mod effects;
 pub mod gm;
+pub mod lyrics;
 pub mod repeats;
 pub mod song;
 pub mod time;

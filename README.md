@@ -63,16 +63,21 @@ online features stay quiet. The state files live in the app's data folder (`%APP
 | `tg-model` | Song model, exact timing, repeat expansion, editing operations (measure manager) |
 | `tg-midi` | Song → timed MIDI performance (all effects, repeats, tempo map, channel routing), MIDI file export |
 | `tg-player` | Real-time transport: lock-free engine, built-in synth (rustysynth + cpal), system MIDI (midir) |
-| `tg-layout` | Toolkit-independent score layout: line breaking, justification, beat positions, hit testing |
+| `tg-layout` | Toolkit-independent score layout: line breaking, justification, beat positions, lyric placement, hit testing |
+| `tg-render` | The score painter behind a small `Canvas` trait (screen, PDF and printer draw the same code), chord diagrams, printed pages, PDF export |
+| `tg-pdf` | Minimal PDF writer: vector pages, subset-embedded TrueType text shaped like egui's (selectable and searchable) |
+| `tg-chords` | Chord naming, spelling, parsing, playable voicings for any tuning, fingering and barres |
+| `tg-tuner` | Microphone capture and pitch detection for the tuner |
 | `tg-io` | Format detection and dispatch, atomic saving |
 | `formats/tg-format-gtp` | Guitar Pro 3/4/5 reader, GP5 writer |
 | `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader |
 | `formats/tg-format-tg` | TuxGuitar `.tg` 2.0 reader and writer |
 | `formats/tg-format-midi` | Standard MIDI file importer |
+| `formats/tg-format-musicxml` | MusicXML 4.0 exporter (notation and tab staves) |
 | `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs (WinHTTP, no GUI) |
 | `rustguitar-app` | The egui desktop application |
 
-Every crate below the app is free of GUI code and has its own tests (`cargo test --workspace`, about 170 tests).
+Every crate below the app is free of GUI code and has its own tests (`cargo test --workspace`, about 400 tests).
 
 ## Selection, clipboard and multi-track view
 
@@ -98,6 +103,31 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
 
 The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `paste_clip`) and the multi-staff layout in `tg-layout`
 (`layout_tracks`); the app only maps keys and the selection onto them.
+
+## Printing, PDF and MusicXML
+
+* **File → Print** (Ctrl+P) shows the printed pages next to their options: which tracks (stacked in each system), notation, tab or
+  both, lyrics, chord diagrams above the staff, a title block (title, artist, album, authors, tuning, tempo), the diagrams of every
+  chord used on page 1, page numbers with a footer, A4 or Letter and the print size. The preview updates as you change them.
+* **Print…** opens the Windows print dialog (printer, copies, page range) and prints in the background through GDI. Text goes out as
+  real glyph runs, so printouts are sharp at any resolution. A page larger than the paper is scaled to fit.
+* **Export PDF…** writes the same pages as a PDF with embedded font subsets: text can be selected and searched, and the footer credit
+  is a link. A 2-page song takes about 20 ms.
+* The screen, the PDF and the printer draw through one painter (`tg-render`), so all three show exactly the same notation.
+* **File → Export → MusicXML** writes every track with a notation and a tab staff (string/fret, tuning, capo), drums as unpitched
+  notes, chord symbols with frames, lyrics, repeats and endings, tuplets, two voices and the guitar techniques.
+
+## Chords, lyrics and the tuner
+
+* **Chord editor** (C, or Beat → Chord…): click the large diagram to place fingers and the chord is named as you go (Am7, D/F#,
+  C6/9…, spelled for the key), or choose root, type and bass and pick one of the playable shapes for the track's tuning. "From the
+  beat" names what you played on the neck; "Also write the notes" puts the shape on the beat. View → Chord diagrams draws the
+  diagrams above the staff.
+* **Lyrics:** type or paste a track's lyrics in the Lyrics panel (Shift+Y), or type them straight under the notes (Y): Space or
+  `-` moves to the next note (`-` keeps a word together), Tab / Shift+Tab move forward and back. A hyphen inside a word splits it
+  (`gon-na`) and `_` skips a note. Notes widen to fit their syllables; View → Lyrics hides them.
+* **Tuner** (Tools → Tuner, Ctrl+T): listens to a microphone or an audio interface, shows the note and how many cents sharp or flat
+  it is against the current track's strings, and plays each string's reference pitch.
 
 ## Practice: loops and the speed trainer
 
@@ -165,7 +195,7 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 * **Layout:** computed once per change and cached. Only visible systems and visible measure-grid cells are painted.
 * **Startup:** the window shows first. The audio device opens and the 71 MB SoundFont parses on a background thread. Play pressed before then starts
   as soon as it is ready.
-* **Download size:** the whole app is one exe of about 7 MB (it was 12.6 MB). How:
+* **Download size:** the whole app is one exe of about 8 MB with printing, PDF, MusicXML, the chord engine and the tuner (it was 12.6 MB before the size pass). How:
   * fat LTO and `panic = "abort"` (nothing catches panics);
   * dependencies built for size (`opt-level = "s"`), except the hot ones (the synthesizer, zip/XML parsing, the allocator) and our own crates.
     `"z"` came out 2.5 MB *larger* after LTO;
@@ -181,14 +211,11 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 
 TuxGuitar has about 268k lines of Java. These parts are not in RustGuitar yet:
 
-* Printing, and PDF/SVG/LilyPond/MusicXML/ASCII export.
+* SVG, LilyPond and ASCII export, and MusicXML import.
 * Power Tab (`.ptb`) and TablEdit (`.tef`) import.
 * Audio (WAV) export.
-* Chord editor, tuner, lyrics editing and display.
 * Paste-special options (TuxGuitar's measure "insert" mode, copying headers), and copying between files through the system clipboard
   (the clip stays inside the app).
 * Plugins, translations, and the Android app.
-
-The model and format crates already carry chords, lyrics and markers, so most of these are UI work on top of the existing crates.
 
 License: LGPL-2.1-or-later, same as TuxGuitar.

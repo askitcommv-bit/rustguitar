@@ -27,9 +27,13 @@ pub fn open_requested(ctx: &egui::Context) {
     }
 }
 
-/// Web links only: never hand a file path or other scheme to the shell.
+/// Web links, plus the two Windows settings pages the tuner points to
+/// (microphone privacy, sound input). Never a file path or another scheme.
 fn is_web(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    url.starts_with("https://")
+        || url.starts_with("http://")
+        || url == tg_tuner::MIC_PRIVACY_SETTINGS_URI
+        || url == tg_tuner::SOUND_INPUT_SETTINGS_URI
 }
 
 fn open(url: &str) {

@@ -12,6 +12,9 @@ pub struct Settings {
     pub zoom: f32,
     pub show_notation: bool,
     pub show_tab: bool,
+    pub show_lyrics: bool,
+    /// Chord diagrams above the staff (names are always shown).
+    pub chord_diagrams: bool,
     pub show_fretboard: bool,
     /// The edit panel (durations, effects...) on the left.
     pub show_inspector: bool,
@@ -26,6 +29,8 @@ pub struct Settings {
     pub follow: bool,
     pub master_volume: f32,
     pub recent: Vec<PathBuf>,
+    pub print: crate::print_window::PrintPrefs,
+    pub tuner: crate::app::TunerPrefs,
     pub last_dir: Option<PathBuf>,
 }
 
@@ -37,6 +42,8 @@ impl Default for Settings {
             zoom: 1.0,
             show_notation: true,
             show_tab: true,
+            show_lyrics: true,
+            chord_diagrams: false,
             show_fretboard: true,
             show_inspector: true,
             trainer: TrainerSettings::default(),
@@ -48,6 +55,8 @@ impl Default for Settings {
             follow: true,
             master_volume: 0.6,
             recent: Vec::new(),
+            print: Default::default(),
+            tuner: Default::default(),
             last_dir: None,
         }
     }

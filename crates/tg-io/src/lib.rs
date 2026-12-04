@@ -36,6 +36,8 @@ pub enum SaveFormat {
     TuxGuitar,
     Gp5,
     Midi,
+    /// Export only: RustGuitar does not read MusicXML back.
+    MusicXml,
 }
 
 impl SaveFormat {
@@ -44,6 +46,7 @@ impl SaveFormat {
             SaveFormat::TuxGuitar => "tg",
             SaveFormat::Gp5 => "gp5",
             SaveFormat::Midi => "mid",
+            SaveFormat::MusicXml => tg_format_musicxml::EXTENSION,
         }
     }
 
@@ -52,6 +55,7 @@ impl SaveFormat {
             "tg" => Some(SaveFormat::TuxGuitar),
             "gp5" => Some(SaveFormat::Gp5),
             "mid" | "midi" => Some(SaveFormat::Midi),
+            "musicxml" | "xml" => Some(SaveFormat::MusicXml),
             _ => None,
         }
     }
@@ -71,7 +75,7 @@ pub enum IoError {
     Gpif(#[from] tg_format_gpif::GpifError),
     #[error(transparent)]
     Midi(#[from] tg_format_midi::MidiImportError),
-    #[error("saving as .{0} is not supported (use .tg, .gp5 or .mid)")]
+    #[error("saving as .{0} is not supported (use .tg, .gp5, .mid or .musicxml)")]
     UnsupportedSave(String),
 }
 
@@ -127,7 +131,33 @@ pub fn write_bytes(song: &Song, format: SaveFormat) -> Result<Vec<u8>, IoError> 
         SaveFormat::TuxGuitar => tg_format_tg::write(song)?,
         SaveFormat::Gp5 => tg_format_gtp::write_gp5(song)?,
         SaveFormat::Midi => tg_midi::smf::export(song, &tg_midi::BuildOptions::default()),
+        SaveFormat::MusicXml => tg_format_musicxml::export(song, &musicxml_options()).into_bytes(),
     })
+}
+
+/// Every track, notation and tab, stamped with the program and today's date.
+fn musicxml_options() -> tg_format_musicxml::ExportOptions {
+    tg_format_musicxml::ExportOptions {
+        software: Some(format!("RustGuitar {}", env!("CARGO_PKG_VERSION"))),
+        encoding_date: Some(today()),
+        ..Default::default()
+    }
+}
+
+/// Today's date (UTC) as YYYY-MM-DD, from the system clock.
+fn today() -> String {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0) as i64;
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// Save atomically: write to a temporary file next to the target, then
@@ -148,6 +178,16 @@ pub fn save(song: &Song, path: &Path) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn musicxml_exports_by_extension() {
+        let song = Song::new_default();
+        assert_eq!(SaveFormat::from_path(Path::new("a.musicxml")), Some(SaveFormat::MusicXml));
+        let xml = String::from_utf8(write_bytes(&song, SaveFormat::MusicXml).unwrap()).unwrap();
+        assert!(xml.contains("<score-partwise"));
+        let d = today();
+        assert!(d.len() == 10 && d.starts_with("20"), "{d}");
+    }
 
     #[test]
     fn round_trip_through_every_writer() {

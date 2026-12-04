@@ -20,13 +20,24 @@ pub struct LayoutOptions {
     pub zoom: f32,
     pub show_notation: bool,
     pub show_tab: bool,
+    /// Show lyrics under the staves of tracks that have them.
+    pub show_lyrics: bool,
+    /// Draw chord diagrams above the staff (tracks with chords only).
+    pub chord_diagrams: bool,
 }
 
 impl Default for LayoutOptions {
     fn default() -> Self {
-        LayoutOptions { width: 1000.0, zoom: 1.0, show_notation: true, show_tab: true }
+        LayoutOptions { width: 1000.0, zoom: 1.0, show_notation: true, show_tab: true, show_lyrics: true, chord_diagrams: false }
     }
 }
+
+/// Height of a chord diagram (grid, open/muted marks) at zoom 1, without its name.
+pub const CHORD_DIAGRAM_H: f32 = 44.0;
+/// Height of the lyrics line at zoom 1.
+const LYRICS_H: f32 = 20.0;
+/// Lyric font size at zoom 1 (the painter uses the same).
+pub const LYRICS_SIZE: f32 = 10.5;
 
 /// Vertical metrics of one staff (relative to the top of its system),
 /// already zoomed.
@@ -49,27 +60,66 @@ pub struct Metrics {
     pub effects_y: f32,
     /// y for rhythm stems drawn under the tab when notation is hidden.
     pub rhythm_y: f32,
+    /// Centre line of the lyrics (meaningful when `lyrics`).
+    pub lyrics_y: f32,
+    pub lyrics: bool,
+    /// Height reserved for chord diagrams above the staff (0 = none).
+    pub diagram_h: f32,
+    /// Rows above the staff, as distances up from its top line (zoomed):
+    /// bottom of the measure numbers,
+    pub number_up: f32,
+    /// the alternate-ending bracket line,
+    pub ending_up: f32,
+    /// the bottom of chord names (diagrams go above it), and with an
+    /// ending bracket in the measure,
+    pub chord_up: f32,
+    pub chord_up_ending: f32,
+    /// the bottom of beat texts (above the chord names and diagrams).
+    pub text_up: f32,
     pub strings: usize,
     pub show_notation: bool,
     pub show_tab: bool,
 }
 
 impl Metrics {
-    fn new(top: f32, strings: usize, opts: &LayoutOptions, z: f32) -> Metrics {
+    fn new(top: f32, strings: usize, opts: &LayoutOptions, z: f32, lyrics: bool, diagrams: bool) -> Metrics {
         let staff_gap = 8.0 * z;
         let tab_gap = 11.0 * z;
-        let mut y = top + 26.0 * z; // measure numbers, tempo, markers, chords
+        let diagram_h = if diagrams { (CHORD_DIAGRAM_H + 14.0) * z } else { 0.0 };
+        let mut y = top + 26.0 * z + diagram_h; // measure numbers, tempo, markers, chords
         let notation_top = y + if opts.show_notation { 24.0 * z } else { 0.0 };
+        let mut lyrics_y = 0.0;
         if opts.show_notation {
             y = notation_top + 4.0 * staff_gap + 34.0 * z;
+            if lyrics {
+                // under the notation (stems reach about 27 below the staff)
+                lyrics_y = y + 2.0 * z;
+                y += LYRICS_H * z;
+            }
         }
-        let effects_y = y + 4.0 * z;
-        let tab_top = if opts.show_tab { y + 20.0 * z } else { y };
+        // Tab only: the effect lane sits right above the tab, so the measure
+        // numbers, ending brackets and chord names get rows of their own above it.
+        let tab_only = opts.show_tab && !opts.show_notation;
+        let tab_top = if tab_only {
+            y + 46.0 * z
+        } else if opts.show_tab {
+            y + 20.0 * z
+        } else {
+            y
+        };
+        let effects_y = if tab_only { tab_top - 9.0 * z } else { y + 4.0 * z };
+        let (number_up, ending_up, chord_up, chord_up_ending, text_up) =
+            if tab_only { (16.0, 30.0, 18.0, 33.0, 46.0) } else { (12.0, 22.0, 14.0, 25.0, 26.0) };
         if opts.show_tab {
             y = tab_top + (strings - 1) as f32 * tab_gap;
         }
         let rhythm_y = y + 10.0 * z;
-        let bottom = y + if opts.show_notation { 26.0 * z } else { 40.0 * z };
+        let mut bottom = y + if opts.show_notation { 26.0 * z } else { 40.0 * z };
+        if lyrics && !opts.show_notation {
+            // under the rhythm stems of a tab-only staff
+            lyrics_y = bottom + 4.0 * z;
+            bottom += LYRICS_H * z;
+        }
         Metrics {
             zoom: z,
             staff_gap,
@@ -80,6 +130,14 @@ impl Metrics {
             tab_top,
             effects_y,
             rhythm_y,
+            lyrics_y,
+            lyrics,
+            diagram_h,
+            number_up: number_up * z,
+            ending_up: ending_up * z,
+            chord_up: chord_up * z,
+            chord_up_ending: chord_up_ending * z,
+            text_up: text_up * z,
             strings,
             show_notation: opts.show_notation,
             show_tab: opts.show_tab,
@@ -121,6 +179,19 @@ pub struct StaffMeasure {
     /// One entry per beat of the track's measure, in beat order.
     pub beat_x: Vec<f32>,
     pub show_key: bool,
+    /// Lyric syllables on this measure's beats (see [`tg_model::lyrics`]).
+    pub lyrics: Vec<Syllable>,
+}
+
+/// A lyric syllable placed on a beat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Syllable {
+    pub beat: usize,
+    /// Index of the syllable in the track's lyric text (for editing).
+    pub index: usize,
+    pub text: String,
+    /// The word continues on the next syllable.
+    pub hyphen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,8 +276,26 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
     let tracks: Vec<usize> = tracks.iter().copied().filter(|&t| t < song.tracks.len()).collect();
     let mut staves = Vec::with_capacity(tracks.len());
     let mut top = 0.0;
+    // lyric syllables per staff, grouped by measure: (measure, syllable)
+    let mut lyrics: Vec<Vec<(usize, Syllable)>> = Vec::with_capacity(tracks.len());
     for &t in &tracks {
-        let metrics = Metrics::new(top, song.tracks[t].strings.len().max(1), &opts, z);
+        let track = &song.tracks[t];
+        let placed: Vec<(usize, Syllable)> = if opts.show_lyrics {
+            tg_model::lyrics::place(track)
+                .into_iter()
+                .filter(|p| !p.text.is_empty())
+                .map(|p| (p.measure, Syllable { beat: p.beat, index: p.index, text: p.text, hyphen: p.hyphen }))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let diagrams = opts.chord_diagrams
+            && track
+                .measures
+                .iter()
+                .any(|m| m.beats.iter().any(|b| b.chord.as_ref().is_some_and(|c| c.strings.iter().any(Option::is_some))));
+        let metrics = Metrics::new(top, track.strings.len().max(1), &opts, z, !placed.is_empty(), diagrams);
+        lyrics.push(placed);
         top = metrics.bottom;
         staves.push(Staff { track: t, metrics });
     }
@@ -248,15 +337,21 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
     let mut slot_t: Vec<Tick> = Vec::with_capacity(song.headers.len() * 8);
     let mut slot_w: Vec<f32> = Vec::with_capacity(song.headers.len() * 8);
     let mut show_key: Vec<bool> = Vec::with_capacity(song.headers.len() * staves.len());
-    let mut starts: Vec<(Tick, bool)> = Vec::new();
+    let mut starts: Vec<(Tick, bool, f32)> = Vec::new();
+    // cursor into each staff's lyrics (sorted by measure)
+    let mut lyric_at: Vec<usize> = vec![0; staves.len()];
     for (mi, h) in song.headers.iter().enumerate().take(end).skip(first) {
         let prev_h = mi.checked_sub(1).filter(|_| mi > first).map(|p| &song.headers[p]);
         let show_time = prev_h.is_none_or(|p| p.time_signature != h.time_signature);
         let (mut key_change_w, mut key_first_w) = (0.0f32, 0.0f32);
         starts.clear();
-        for s in &staves {
+        for (si, s) in staves.iter().enumerate() {
             let ms = &song.tracks[s.track].measures;
             let m = &ms[mi];
+            let ly = &lyrics[si];
+            while lyric_at[si] < ly.len() && ly[lyric_at[si]].0 < mi {
+                lyric_at[si] += 1;
+            }
             let key_w = m.key_signature.unsigned_abs() as f32 * KEY_W * z;
             let changed = mi.checked_sub(1).is_none_or(|p| ms[p].key_signature != m.key_signature) && m.key_signature != 0;
             if changed {
@@ -264,33 +359,38 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
             }
             key_first_w = key_first_w.max(key_w);
             show_key.push(changed);
-            starts.extend(m.beats.iter().map(|b| (b.start, b.notes().any(|n| n.fret >= 10))));
+            let first_lyric = lyric_at[si];
+            starts.extend(m.beats.iter().enumerate().map(|(bi, b)| {
+                // a syllable needs room for itself (estimated: lyric glyphs average ~0.55 em)
+                let lyric_w = ly[first_lyric..]
+                    .iter()
+                    .take_while(|l| l.0 == mi)
+                    .find(|l| l.1.beat == bi)
+                    .map_or(0.0, |l| (l.1.text.chars().count() as f32 * 0.55 * LYRICS_SIZE + if l.1.hyphen { 10.0 } else { 6.0 }) * z);
+                (b.start, b.notes().any(|n| n.fret >= 10), lyric_w)
+            }));
         }
         if multi {
             // one track's beats are already sorted
             starts.sort_unstable_by_key(|s| s.0);
         }
         let first = slot_t.len();
-        for &(t, wide) in &starts {
+        for &(t, wide, lyric_w) in &starts {
+            // the slot's minimum width so far: 22 for a two-digit fret, or a syllable's
+            let min_w = if wide { 22.0 * z } else { 0.0 }.max(lyric_w);
             if slot_t.len() > first && slot_t[slot_t.len() - 1] == t {
-                // same tick in another track: a two-digit fret widens the slot
+                // same tick in another track
                 let w = slot_w.last_mut().expect("parallel");
-                if wide {
-                    *w = 1.0;
-                }
+                *w = w.max(min_w);
                 continue;
             }
             slot_t.push(t);
-            slot_w.push(if wide { 1.0 } else { 0.0 });
+            slot_w.push(min_w);
         }
-        // turn the "wide" marks into widths
+        // natural widths, at least the minimums
         for i in first..slot_t.len() {
             let next = if i + 1 < slot_t.len() { slot_t[i + 1] } else { h.end() };
-            let mut w = beat_space(next - slot_t[i], z);
-            if slot_w[i] > 0.0 {
-                w = w.max(22.0 * z);
-            }
-            slot_w[i] = w;
+            slot_w[i] = beat_space(next - slot_t[i], z).max(slot_w[i]);
         }
         if slot_t.len() == first {
             slot_t.push(h.start);
@@ -389,7 +489,14 @@ pub fn layout_measures(song: &Song, tracks: &[usize], measures: std::ops::Range<
                             slot_x[j]
                         })
                         .collect();
-                    StaffMeasure { beat_x, show_key: (k == 0 && m.key_signature != 0) || show_key[p * staves.len() + si] }
+                    let ly = &lyrics[si];
+                    let from = ly.partition_point(|l| l.0 < mi);
+                    let syllables = ly[from..].iter().take_while(|l| l.0 == mi).map(|l| l.1.clone()).collect();
+                    StaffMeasure {
+                        beat_x,
+                        show_key: (k == 0 && m.key_signature != 0) || show_key[p * staves.len() + si],
+                        lyrics: syllables,
+                    }
                 })
                 .collect();
             index[p] = (li, k);
@@ -652,5 +759,25 @@ mod tests {
         assert_eq!(l.hit_test(m.beat_x(0)[3], y).map(|h| (h.measure, h.beat)), Some((6, Some(3))));
         // out-of-range requests are empty, not a panic
         assert!(layout_measures(&s, &[0], 40..50, opts).systems.is_empty());
+    }
+
+    #[test]
+    fn lyrics_get_a_line_and_room() {
+        let mut s = song(4);
+        fill(&mut s, 0, 0, NoteValue::Sixteenth);
+        let plain = layout_track(&s, 0, LayoutOptions::default());
+        s.tracks[0].lyrics = tg_model::Lyrics { from: 1, text: "su-per-ca-li-fra-gi-lis-tic ex-pi-a-li-do-cious".into() };
+        let with = layout_track(&s, 0, LayoutOptions::default());
+        let m = with.staves[0].metrics;
+        assert!(m.lyrics && m.lyrics_y > m.notation_top, "a lyrics line under the notation");
+        assert!(with.system_height > plain.system_height);
+        let (_, ml) = with.measure(0).unwrap();
+        assert_eq!(ml.staves[0].lyrics.len(), 14);
+        assert!(ml.staves[0].lyrics[0].hyphen);
+        // sixteenths spread out to fit their syllables
+        assert!(ml.width > plain.measure(0).unwrap().1.width);
+        // hidden lyrics take no room
+        let hidden = layout_track(&s, 0, LayoutOptions { show_lyrics: false, ..Default::default() });
+        assert_eq!(hidden.system_height, plain.system_height);
     }
 }

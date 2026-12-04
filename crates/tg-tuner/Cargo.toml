@@ -1,0 +1,21 @@
+[package]
+name = "tg-tuner"
+description = "Instrument tuner: microphone capture and pitch detection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true
+cpal = "0.18"
+rtrb = "0.4"
+
+# Reading the Windows microphone privacy switch. windows-sys 0.61 is already in
+# the tree (rg-services); this only enables one more module of it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
+[dev-dependencies]
+# Renders real sampled guitar/bass notes from the bundled SoundFont as test
+# signals (already compiled for tg-player; never linked into the app).
+rustysynth = "1.3"

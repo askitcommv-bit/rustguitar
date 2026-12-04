@@ -1381,7 +1381,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "make-icon"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ico",
  "tiny-skia",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "rg-services"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "log",
  "serde",
@@ -2375,21 +2375,26 @@ dependencies = [
 
 [[package]]
 name = "rustguitar"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "eframe",
  "egui",
  "env_logger",
  "log",
  "mimalloc",
+ "png 0.18.1",
  "rfd",
  "rg-services",
  "serde",
+ "tg-chords",
  "tg-io",
  "tg-layout",
  "tg-midi",
  "tg-model",
  "tg-player",
+ "tg-render",
+ "tg-tuner",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -2673,8 +2678,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tg-chords"
+version = "0.1.7"
+dependencies = [
+ "tg-model",
+]
+
+[[package]]
 name = "tg-format-gpif"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-model",
@@ -2684,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-gtp"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "tg-model",
  "thiserror 2.0.21",
@@ -2692,15 +2704,24 @@ dependencies = [
 
 [[package]]
 name = "tg-format-midi"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "tg-model",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "tg-format-musicxml"
+version = "0.1.7"
+dependencies = [
+ "quick-xml 0.42.0",
+ "tg-io",
+ "tg-model",
+]
+
+[[package]]
 name = "tg-format-tg"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-model",
@@ -2710,12 +2731,13 @@ dependencies = [
 
 [[package]]
 name = "tg-io"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mimalloc",
  "tg-format-gpif",
  "tg-format-gtp",
  "tg-format-midi",
+ "tg-format-musicxml",
  "tg-format-tg",
  "tg-layout",
  "tg-midi",
@@ -2725,25 +2747,34 @@ dependencies = [
 
 [[package]]
 name = "tg-layout"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-midi"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-model"
-version = "0.1.6"
+version = "0.1.7"
+
+[[package]]
+name = "tg-pdf"
+version = "0.1.7"
+dependencies = [
+ "flate2",
+ "harfrust",
+ "skrifa",
+]
 
 [[package]]
 name = "tg-player"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cpal",
  "log",
@@ -2752,6 +2783,28 @@ dependencies = [
  "rustysynth",
  "tg-midi",
  "tg-model",
+]
+
+[[package]]
+name = "tg-render"
+version = "0.1.7"
+dependencies = [
+ "tg-chords",
+ "tg-io",
+ "tg-layout",
+ "tg-model",
+ "tg-pdf",
+]
+
+[[package]]
+name = "tg-tuner"
+version = "0.1.7"
+dependencies = [
+ "cpal",
+ "log",
+ "rtrb",
+ "rustysynth",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

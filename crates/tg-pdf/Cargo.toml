@@ -1,0 +1,17 @@
+[package]
+name = "tg-pdf"
+description = "Minimal PDF writer: vector pages with TrueType text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Every dependency below is already compiled into the app (egui pulls in skrifa
+# and harfrust, zip pulls in flate2 + zlib-rs), with the same versions and a
+# subset of the same features, so linking this crate adds no new crates.
+[dependencies]
+# Deflate for content streams and embedded fonts, through zlib-rs only (no miniz).
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# Font tables, metrics and outlines; `skrifa::raw` is read-fonts.
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
+# Text shaping, exactly as egui does it, so PDF text widths match the screen.
+harfrust = "0.15"

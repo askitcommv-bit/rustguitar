@@ -5,18 +5,23 @@ mod build_info;
 mod dialogs;
 mod document;
 mod editor;
+mod egui_canvas;
 mod fonts;
 mod fret_notes;
 mod instrument_view;
 mod links;
-mod notation;
 mod notifications;
 mod panels;
 mod playback;
+mod print_window;
+#[cfg(windows)]
+mod printer;
 mod product;
 mod score_view;
 mod services;
 mod settings;
+#[cfg(feature = "snapshot")]
+mod snapshot;
 mod soundfont_window;
 mod ui_kit;
 

@@ -1,0 +1,15 @@
+[package]
+name = "tg-format-musicxml"
+description = "MusicXML 4.0 (.musicxml) exporter: notation and tablature staves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-model.workspace = true
+
+# Test-only: open the sample files and parse the output back. Not linked
+# into the app, so they cost nothing in the shipped exe.
+[dev-dependencies]
+tg-io.workspace = true
+quick-xml = "0.42"

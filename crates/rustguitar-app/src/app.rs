@@ -2,9 +2,15 @@
 //! The window chrome (top bar, status bar) is in `app/chrome.rs`, the menu
 //! contents in `app/menus.rs`.
 
+mod chords;
 mod chrome;
+mod lyrics;
 mod menus;
 mod practice;
+mod print;
+mod tuner;
+
+pub use tuner::TunerPrefs;
 
 use crate::dialogs::{self, Dialog, DialogResult};
 use crate::document::Document;
@@ -58,6 +64,20 @@ pub struct App {
     /// The song (and whether it had unsaved changes) when the track dialog
     /// opened; its edits apply live.
     track_edit_before: Option<(Song, bool)>,
+    /// In-score lyric field (Y) and the Lyrics panel (Shift+Y), `app/lyrics.rs`.
+    lyric_typing: Option<lyrics::LyricTyping>,
+    lyrics_panel: lyrics::LyricsPanel,
+    /// Tools > Tuner (Ctrl+T), `app/tuner.rs`.
+    tuner: tuner::TunerWindow,
+    /// The chord editor (C), `app/chords.rs`.
+    chord_editor: Option<chords::ChordEditor>,
+    /// File > Print: preview, PDF export and printing.
+    print: crate::print_window::PrintWindow,
+    /// A print job running in the background, reporting pages printed.
+    printing: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
+    /// Developer screenshots (cargo feature `snapshot`).
+    #[cfg(feature = "snapshot")]
+    snapshot: Option<crate::snapshot::Snapshot>,
 }
 
 const SETTINGS_KEY: &str = "rustguitar.settings";
@@ -76,6 +96,8 @@ impl App {
         score.zoom = settings.zoom;
         score.show_notation = settings.show_notation;
         score.show_tab = settings.show_tab;
+        score.show_lyrics = settings.show_lyrics;
+        score.chord_diagrams = settings.chord_diagrams;
         score.multi_track = settings.multi_track;
         score.follow = settings.follow;
 
@@ -114,6 +136,14 @@ impl App {
             ui_ms: 0.0,
             loop_seen_span: None,
             track_edit_before: None,
+            lyric_typing: None,
+            lyrics_panel: Default::default(),
+            print: Default::default(),
+            printing: None,
+            chord_editor: None,
+            tuner: Default::default(),
+            #[cfg(feature = "snapshot")]
+            snapshot: crate::snapshot::Snapshot::from_env(),
         };
         if let Some(p) = open {
             app.open_path(&p);
@@ -385,6 +415,12 @@ impl App {
             self.doc.undo();
             self.after_edit();
         }
+        if shortcut(ctrl, Key::T) {
+            self.toggle_tuner();
+        }
+        if shortcut(ctrl, Key::P) {
+            self.open_print();
+        }
         if shortcut(ctrl, Key::S) {
             self.save(false);
         }
@@ -482,6 +518,18 @@ impl App {
             Key::N => toggle(Toggle::NaturalHarmonic),
             Key::I => toggle(Toggle::LetRing),
             Key::A => toggle(Toggle::Accent),
+            Key::C => {
+                self.open_chord_editor();
+                return;
+            }
+            Key::Y => {
+                if m.shift {
+                    self.open_lyrics_panel();
+                } else {
+                    self.start_lyric_typing();
+                }
+                return;
+            }
             Key::W => toggle(Toggle::TremoloBar),
             _ => None,
         };
@@ -785,7 +833,7 @@ impl App {
 }
 
 fn is_export_only(p: &Path) -> bool {
-    matches!(tg_io::SaveFormat::from_path(p), Some(tg_io::SaveFormat::Midi))
+    matches!(tg_io::SaveFormat::from_path(p), Some(tg_io::SaveFormat::Midi | tg_io::SaveFormat::MusicXml))
 }
 
 fn clock(s: f64) -> String {
@@ -793,8 +841,58 @@ fn clock(s: f64) -> String {
     format!("{}:{:04.1}", (s / 60.0) as u32, s % 60.0)
 }
 
+impl App {
+    /// Opens what a developer snapshot should show (see `snapshot.rs`).
+    #[cfg(feature = "snapshot")]
+    fn snapshot_action(&mut self, action: Option<&str>) {
+        for a in action.unwrap_or_default().split(',') {
+            match a.trim() {
+                "multi" => self.score.multi_track = true,
+                "diagrams" => self.score.chord_diagrams = true,
+                "tab-only" => self.score.show_notation = false,
+                "lyrics-panel" => self.open_lyrics_panel(),
+                "print" => self.open_print(),
+                "chord" => self.open_chord_editor(),
+                "tuner" => self.toggle_tuner(),
+                a if a.starts_with("gdi-pdf:") => {
+                    // print through "Microsoft Print to PDF" into a file, synchronously
+                    self.open_print();
+                    let song = self.doc.song.clone();
+                    let pages = self.print.pages(&song, self.doc.revision, &self.settings.print).clone();
+                    match crate::printer::job_to_file("Microsoft Print to PDF", &a[8..]) {
+                        Some(job) => {
+                            eprintln!("gdi print: {:?}", crate::printer::print(job, "snapshot", &pages, &song, self.score.music_font))
+                        }
+                        None => eprintln!("gdi print: no PDF printer"),
+                    }
+                }
+                "type-lyrics" => self.start_lyric_typing(),
+                a if a.starts_with("bar:") => {
+                    if let Ok(m) = a[4..].parse::<usize>() {
+                        let c = self.editor.caret;
+                        self.editor.goto(&self.doc.song.clone(), c.track, m.saturating_sub(1), 0);
+                    }
+                }
+                a if a.starts_with("track:") => {
+                    if let Ok(t) = a[6..].parse::<usize>() {
+                        self.editor.caret.track = t.min(self.doc.song.tracks.len().saturating_sub(1));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "snapshot")]
+        if let Some(s) = &mut self.snapshot
+            && s.tick(ctx)
+        {
+            let action = s.action.clone();
+            self.snapshot_action(action.as_deref());
+        }
         // housekeeping that must run even when nothing is drawn
         let song = self.doc.song.clone();
         self.sync_trainer();
@@ -810,6 +908,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
 
+        self.poll_printing(ctx);
         // delayed update check; closing to install a downloaded update
         self.services.tick(ctx);
         // SoundFont downloads finish even with their window closed
@@ -949,6 +1048,18 @@ impl eframe::App for App {
         for a in actions {
             self.apply_panel(a);
         }
+        self.lyric_field(&ctx);
+        self.lyrics_panel(&ctx);
+        self.chord_editor_window(&ctx);
+        self.tuner_window(&ctx);
+        if let Some(a) =
+            self.print.show(&ctx, &song, self.doc.revision, &mut self.settings.print, self.settings.dark, self.score.music_font)
+        {
+            match a {
+                crate::print_window::PrintAction::ExportPdf => self.export_pdf(),
+                crate::print_window::PrintAction::Print => self.print_pages(),
+            }
+        }
 
         // dialogs
         if let Some(mut d) = self.dialog.take() {
@@ -986,6 +1097,8 @@ impl eframe::App for App {
         self.settings.zoom = self.score.zoom;
         self.settings.show_notation = self.score.show_notation;
         self.settings.show_tab = self.score.show_tab;
+        self.settings.show_lyrics = self.score.show_lyrics;
+        self.settings.chord_diagrams = self.score.chord_diagrams;
         self.settings.multi_track = self.score.multi_track;
         self.settings.follow = self.score.follow;
         self.settings.metronome = self.playback.metronome;
@@ -997,6 +1110,11 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // developer snapshots must not change the user's preferences
+        #[cfg(feature = "snapshot")]
+        if self.snapshot.is_some() {
+            return;
+        }
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
     }
 

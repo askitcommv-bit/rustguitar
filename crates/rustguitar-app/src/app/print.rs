@@ -1,0 +1,90 @@
+//! File > Print: the preview window's actions. "Export PDF…" writes the
+//! previewed pages to a file; "Print…" opens the system print dialog and
+//! prints them in the background (the window stays usable).
+
+use super::App;
+use std::sync::Arc;
+
+impl App {
+    pub(crate) fn open_print(&mut self) {
+        self.print.open(&self.doc.song, self.editor.caret.track, self.score.multi_track);
+    }
+
+    fn doc_stem(&self) -> String {
+        self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| {
+            if self.doc.song.info.name.trim().is_empty() { "song".into() } else { self.doc.song.info.name.trim().to_string() }
+        })
+    }
+
+    pub(super) fn export_pdf(&mut self) {
+        let song = self.doc.song.clone();
+        let pages = self.print.pages(&song, self.doc.revision, &self.settings.print).clone();
+        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.doc_stem()));
+        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        let info = tg_render::pdf::PdfInfo {
+            title: song.info.name.clone(),
+            author: song.info.artist.clone(),
+            creator: format!("{} {}", crate::build_info::NAME, env!("CARGO_PKG_VERSION")),
+        };
+        let result = tg_render::pdf::write_pdf(&pages, &song, self.score.music_font, &info)
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+        match result {
+            Ok(()) => {
+                let n = pages.len();
+                self.notify(format!("Saved {n} page{} to {}", if n == 1 { "" } else { "s" }, path.display()), false);
+            }
+            Err(e) => self.fail("Could not save the PDF", format!("{}\n\n{e}", path.display())),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn print_pages(&mut self) {
+        if self.printing.is_some() {
+            self.notify("Still printing the last job", false);
+            return;
+        }
+        let song: Arc<tg_model::Song> = self.doc.song.clone();
+        let pages = self.print.pages(&song, self.doc.revision, &self.settings.print).clone();
+        let job = match crate::printer::choose(pages.len() as u32) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(e) => {
+                self.fail("Could not print", e);
+                return;
+            }
+        };
+        let title = if song.info.name.trim().is_empty() { self.doc_stem() } else { song.info.name.trim().to_string() };
+        let music_font = self.score.music_font;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::printer::print(job, &title, &pages, &song, music_font));
+        });
+        self.printing = Some(rx);
+        self.notify("Printing…", false);
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn print_pages(&mut self) {
+        self.notify("Printing works on Windows; use Export PDF and print the file", false);
+    }
+
+    /// Report a finished background print job.
+    pub(super) fn poll_printing(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.printing else { return };
+        match rx.try_recv() {
+            Ok(Ok(n)) => {
+                self.printing = None;
+                self.notify(format!("Sent {n} page{} to the printer", if n == 1 { "" } else { "s" }), false);
+            }
+            Ok(Err(e)) => {
+                self.printing = None;
+                self.fail("Printing failed", e);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.printing = None,
+        }
+    }
+}
