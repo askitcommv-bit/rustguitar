@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Snapshot {
     path: PathBuf,
     pub action: Option<String>,
+    /// A second action, 150 frames later (after imports have loaded).
+    pub action2: Option<String>,
     frames: u32,
     /// Frame to capture (`RUSTGUITAR_SNAPSHOT_FRAMES`, default 40).
     at: u32,
@@ -25,11 +27,17 @@ impl Snapshot {
         Some(Snapshot {
             path: path.into(),
             action: std::env::var("RUSTGUITAR_SNAPSHOT_ACTION").ok(),
+            action2: std::env::var("RUSTGUITAR_SNAPSHOT_ACTION2").ok(),
             frames: 0,
             at: std::env::var("RUSTGUITAR_SNAPSHOT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(40).max(12),
             requested: false,
             saved: Arc::default(),
         })
+    }
+
+    /// Whether this is the frame for the second action.
+    pub fn second(&self) -> bool {
+        self.frames == 160
     }
 
     /// Call once per frame. Returns true on the frame the action should run.

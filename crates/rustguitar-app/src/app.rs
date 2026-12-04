@@ -915,6 +915,18 @@ impl App {
                 "chord" => self.open_chord_editor(),
                 "tuner" => self.toggle_tuner(),
                 "audio" => self.open_audio_export(),
+                "audio-solo" => self.edit_audio(0, |r| r.solo = true),
+                a if a.starts_with("speed:") => {
+                    if let Ok(v) = a[6..].parse::<f64>() {
+                        self.playback.set_manual_speed(v);
+                    }
+                }
+                a if a.starts_with("export-audio:") => {
+                    // export-audio:<ext>:<folder>
+                    if let Some((ext, folder)) = a[13..].split_once(':') {
+                        self.snapshot_export(ext, PathBuf::from(folder));
+                    }
+                }
                 "ffmpeg-offer" => self.audio.ffmpeg_prompt = Some(audio_tracks::NeedsFfmpeg::Import(Vec::new())),
                 a if a.starts_with("import:") => {
                     self.import_audio(vec![PathBuf::from(&a[7..])]);
@@ -967,11 +979,15 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(feature = "snapshot")]
-        if let Some(s) = &mut self.snapshot
-            && s.tick(ctx)
-        {
-            let action = s.action.clone();
-            self.snapshot_action(action.as_deref());
+        if let Some(s) = &mut self.snapshot {
+            let first = s.tick(ctx);
+            let (a1, a2, second) = (s.action.clone(), s.action2.clone(), s.second());
+            if first {
+                self.snapshot_action(a1.as_deref());
+            }
+            if second && a2.is_some() {
+                self.snapshot_action(a2.as_deref());
+            }
         }
         // housekeeping that must run even when nothing is drawn
         let song = self.doc.song.clone();

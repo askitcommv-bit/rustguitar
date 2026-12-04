@@ -310,6 +310,23 @@ impl App {
         }
     }
 
+    /// Developer snapshots: export everything as `ext` into `folder`, the
+    /// way the Export button does.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn snapshot_export(&mut self, ext: &str, folder: PathBuf) {
+        self.open_audio_export();
+        let mut prefs = self.settings.audio_export.clone();
+        prefs.file_type = FileType::ALL.into_iter().find(|f| f.extension() == ext).unwrap_or(FileType::Wav);
+        prefs.folder = Some(folder);
+        prefs.mix = true;
+        prefs.stems = true;
+        let song = self.doc.song.clone();
+        let Some(sf) = self.settings.soundfont.clone() else { return };
+        let speed = self.playback.player.speed();
+        let ffmpeg = self.ffmpeg();
+        self.start_audio_export(&song, sf, &prefs, speed, ffmpeg);
+    }
+
     fn start_audio_export(
         &mut self,
         song: &tg_model::Song,
