@@ -258,7 +258,7 @@ impl<'a> Ctx<'a> {
         }
 
         for ml in shown {
-            self.measure(ml, y, ml.index == first.index, first_staff, marks);
+            self.measure(ml, y, ml.index == first.index, ml.index == last.index, first_staff, marks);
         }
         if !ends_line {
             return;
@@ -282,7 +282,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn measure(&self, ml: &MeasureLayout, y: f32, first_in_system: bool, first_staff: bool, marks: &Marks) {
+    fn measure(&self, ml: &MeasureLayout, y: f32, first_in_system: bool, last_in_system: bool, first_staff: bool, marks: &Marks) {
         let m = self.m;
         let z = self.z();
         let pal = self.pal;
@@ -395,7 +395,14 @@ impl<'a> Ctx<'a> {
                 self.tab_rhythm(y, &entries, h, color);
             }
             if m.show_tab {
-                self.tab_voice(y, &entries, v, color, play_at);
+                let lines = LineRuns {
+                    measure_x: ml.x,
+                    measure_right: ml.right(),
+                    continues_from: if first_in_system { Vec::new() } else { edge_kinds(track, ml.index.checked_sub(1), v, true) },
+                    continues_into: if last_in_system { Vec::new() } else { edge_kinds(track, Some(ml.index + 1), v, false) },
+                };
+                // a run only continues when this measure's edge note has it too
+                self.tab_voice(y, &entries, v, color, play_at, lines);
             }
         }
 
@@ -904,11 +911,12 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn tab_voice(&self, y: f32, entries: &[Entry], v: usize, color: Color, play_at: Option<Tick>) {
+    fn tab_voice(&self, y: f32, entries: &[Entry], v: usize, color: Color, play_at: Option<Tick>, lines: LineRuns) {
         let m = self.m;
         let z = self.z();
         let pal = self.pal;
         let font = 11.0;
+        let mut points: Vec<(f32, String)> = Vec::with_capacity(entries.len());
         for (ei, e) in entries.iter().enumerate() {
             let mut labels: Vec<&str> = Vec::new();
             // sounding now: playback is between this entry's start and end
@@ -972,18 +980,6 @@ impl<'a> Ctx<'a> {
                 if let Some(b) = &ef.bend {
                     self.bend_arrow(e.x + w * 0.5, sy, y + m.effects_y, b.max_quarter_tones(), c);
                 }
-                if ef.palm_mute {
-                    labels.push("P.M.");
-                }
-                if ef.let_ring {
-                    labels.push("let ring");
-                }
-                if ef.vibrato {
-                    labels.push("~~~");
-                }
-                if ef.tremolo_bar.is_some() {
-                    labels.push("w/bar");
-                }
                 if ef.tapping {
                     labels.push("T");
                 }
@@ -1019,10 +1015,88 @@ impl<'a> Ctx<'a> {
                 }
             }
             labels.dedup();
-            if !labels.is_empty() {
-                let ly = y + m.effects_y + if v == 1 { 9.0 * z } else { 0.0 };
-                self.text(e.x, ly, Anchor::CENTER_CENTER, &labels.join(" "), 8.5, color);
+            points.push((e.x, labels.join(" ")));
+        }
+        self.effect_lane(y, entries, &points, lines, v, color);
+    }
+
+    /// The effect lane above the tab. Line effects (P.M., let ring, vibrato,
+    /// whammy) are drawn once per run: the label where it starts, then a
+    /// dashed (or wavy) line to where it ends, continuing across barlines
+    /// without repeating the label. One-note marks take the first row where
+    /// they don't touch anything else, so nothing is drawn over anything.
+    fn effect_lane(&self, y: f32, entries: &[Entry], points: &[(f32, String)], lines: LineRuns, v: usize, color: Color) {
+        let m = self.m;
+        let z = self.z();
+        let size = 8.5;
+        // rows grow away from the tab: down between the staves, up above a tab-only staff
+        let dir = if m.show_notation { 1.0 } else { -1.0 };
+        let row_y = |row: usize| y + m.effects_y + dir * (row + 2 * v) as f32 * 9.0 * z;
+        let mut taken: [Vec<(f32, f32)>; 3] = Default::default();
+        let ml_x = lines.measure_x;
+        let ml_right = lines.measure_right;
+        for (kind, row) in [(LineKind::PalmMute, 0usize), (LineKind::Vibrato, 0), (LineKind::LetRing, 1), (LineKind::Bar, 1)] {
+            let flags: Vec<bool> = entries.iter().map(|e| line_flag(e.voice, kind)).collect();
+            let mut i = 0;
+            while i < flags.len() {
+                if !flags[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i + 1 < flags.len() && flags[i + 1] {
+                    i += 1;
+                }
+                let end = i;
+                i += 1;
+                let from_prev = start == 0 && lines.continues_from.contains(&kind);
+                let into_next = end + 1 == flags.len() && lines.continues_into.contains(&kind);
+                let x0 = if from_prev { ml_x + 2.0 * z } else { entries[start].x - 5.0 * z };
+                let x1 = if into_next { ml_right } else { entries[end].x + 7.0 * z };
+                let ry = row_y(row);
+                if kind == LineKind::Vibrato {
+                    let x1 = x1.max(x0 + 14.0 * z);
+                    let n = ((x1 - x0) / (1.5 * z)).max(2.0) as usize;
+                    let pts: Vec<(f32, f32)> = (0..=n)
+                        .map(|k| {
+                            let x = x0 + (x1 - x0) * k as f32 / n as f32;
+                            (x, ry + (((x - ml_x) / (6.0 * z)) * std::f32::consts::TAU).sin() * 1.8 * z)
+                        })
+                        .collect();
+                    self.polyline(&pts, 1.1, color);
+                    taken[row].push((x0, x1));
+                    continue;
+                }
+                let mut dash_from = x0;
+                if !from_prev {
+                    let label = kind.label();
+                    self.text(x0, ry, Anchor::LEFT_CENTER, label, size, color);
+                    dash_from = x0 + self.canvas.text_width(label, Font::Text, size * z) + 2.0 * z;
+                }
+                if x1 > dash_from + 2.0 * z && (end > start || from_prev || into_next) {
+                    let mut x = dash_from;
+                    while x < x1 {
+                        let to = (x + 3.0 * z).min(x1);
+                        self.line((x, ry), (to, ry), 0.9, color);
+                        x += 5.0 * z;
+                    }
+                    if !into_next {
+                        // the run ends here
+                        self.line((x1, ry - 3.0 * z), (x1, ry + 3.0 * z), 0.9, color);
+                    }
+                }
+                taken[row].push((x0, x1.max(dash_from)));
             }
+        }
+        for (x, text) in points {
+            if text.is_empty() {
+                continue;
+            }
+            let half = self.canvas.text_width(text, Font::Text, size * z) / 2.0 + 1.5 * z;
+            let (a, b) = (x - half, x + half);
+            let row = (0..3).find(|&r| taken[r].iter().all(|&(p, q)| b <= p || a >= q)).unwrap_or(2);
+            taken[row].push((a, b));
+            self.text(*x, row_y(row), Anchor::CENTER_CENTER, text, size, color);
         }
     }
 
@@ -1049,6 +1123,55 @@ impl<'a> Ctx<'a> {
         };
         self.text(tx, ty - 1.0, Anchor::CENTER_BOTTOM, &label, 8.0, c);
     }
+}
+
+/// Effects drawn as a line over the notes they last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    PalmMute,
+    LetRing,
+    Vibrato,
+    Bar,
+}
+
+impl LineKind {
+    const ALL: [LineKind; 4] = [LineKind::PalmMute, LineKind::LetRing, LineKind::Vibrato, LineKind::Bar];
+
+    fn label(self) -> &'static str {
+        match self {
+            LineKind::PalmMute => "P.M.",
+            LineKind::LetRing => "let ring",
+            LineKind::Vibrato => "~",
+            LineKind::Bar => "w/bar",
+        }
+    }
+}
+
+fn line_flag(voice: &Voice, kind: LineKind) -> bool {
+    voice.notes.iter().any(|n| match kind {
+        LineKind::PalmMute => n.effect.palm_mute,
+        LineKind::LetRing => n.effect.let_ring,
+        LineKind::Vibrato => n.effect.vibrato,
+        LineKind::Bar => n.effect.tremolo_bar.is_some(),
+    })
+}
+
+/// Where a measure's line effects connect to its neighbours.
+struct LineRuns {
+    measure_x: f32,
+    measure_right: f32,
+    /// Runs going on from the previous measure (its last note has them).
+    continues_from: Vec<LineKind>,
+    /// Runs going on into the next measure (its first note has them).
+    continues_into: Vec<LineKind>,
+}
+
+/// Line effects on the last (`last`) or first note of voice `v` in measure `index`.
+fn edge_kinds(track: &Track, index: Option<usize>, v: usize, last: bool) -> Vec<LineKind> {
+    let Some(m) = index.and_then(|i| track.measures.get(i)) else { return Vec::new() };
+    let mut voices = m.beats.iter().map(|b| &b.voices[v]).filter(|x| !x.empty);
+    let edge = if last { voices.next_back() } else { voices.next() };
+    edge.map(|e| LineKind::ALL.into_iter().filter(|&k| line_flag(e, k)).collect()).unwrap_or_default()
 }
 
 fn next_on_string(entries: &[Entry], i: usize, string: u8) -> Option<(f32, u8)> {

@@ -23,6 +23,7 @@ mod settings;
 #[cfg(feature = "snapshot")]
 mod snapshot;
 mod soundfont_window;
+mod tunings;
 mod ui_kit;
 
 #[global_allocator]

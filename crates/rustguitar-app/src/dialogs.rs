@@ -93,7 +93,9 @@ pub enum DialogResult {
 
 /// Show the dialog; returns Some(result) when confirmed, and sets `close`
 /// when the dialog should go away.
-pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool) -> Option<DialogResult> {
+/// `tunings`: the user's saved tuning presets (the track dialog can add and
+/// remove them).
+pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool, tunings: &mut Vec<crate::tunings::CustomTuning>) -> Option<DialogResult> {
     let mut result = None;
     let mut open = true;
     let title = match dialog {
@@ -140,12 +142,11 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool) -> Option<Dial
                 }
                 Dialog::Track { index, props, channel } => {
                     let before = (props.clone(), channel.clone());
-                    track_form(ui, props, channel);
+                    track_form(ui, props, channel, tunings);
                     if (props.clone(), channel.clone()) != before {
                         result = Some(DialogResult::Track { index: *index, props: props.clone(), channel: channel.clone(), commit: false });
                     }
-                    ui.weak("Changes apply as you make them; Cancel puts them back.");
-                    ok = buttons(ui, close);
+                    ok = track_buttons(ui, close);
                     if ok {
                         result = Some(DialogResult::Track { index: *index, props: props.clone(), channel: channel.clone(), commit: true });
                     }
@@ -289,79 +290,220 @@ fn buttons(ui: &mut egui::Ui, close: &mut bool) -> bool {
     ok
 }
 
-fn track_form(ui: &mut egui::Ui, t: &mut TrackProps, ch: &mut Channel) {
-    egui::Grid::new("track").num_columns(2).show(ui, |ui| {
-        ui.label("Name");
-        ui.text_edit_singleline(&mut t.name);
-        ui.end_row();
-        ui.label("Color");
+/// OK / Cancel for the track window: changes already show live, so the
+/// hint sits with the buttons.
+fn track_buttons(ui: &mut egui::Ui, close: &mut bool) -> bool {
+    let t = crate::ui_kit::Tokens::of(ui);
+    let mut ok = false;
+    ui.add_space(10.0);
+    ui.separator();
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            ui.label(egui::RichText::new("Changes show as you make them").size(11.0).color(t.text_muted));
+        },
+        |ui| {
+            let b = egui::Button::new(egui::RichText::new("OK").color(egui::Color32::WHITE).strong())
+                .fill(t.accent)
+                .min_size(egui::vec2(72.0, 26.0));
+            if ui.add(b).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) && !ui.ctx().egui_wants_keyboard_input() {
+                ok = true;
+            }
+            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                *close = true;
+            }
+        },
+    );
+    ok
+}
+
+/// Track properties: name and colour, the sound, the neck, the tuning.
+fn track_form(ui: &mut egui::Ui, t: &mut TrackProps, ch: &mut Channel, tunings: &mut Vec<crate::tunings::CustomTuning>) {
+    use crate::ui_kit::widgets;
+    let tk = crate::ui_kit::Tokens::of(ui);
+    ui.set_width(380.0);
+
+    // name with its colour swatch
+    ui.horizontal(|ui| {
         let mut c = [t.color.r, t.color.g, t.color.b];
-        if ui.color_edit_button_srgb(&mut c).changed() {
+        if ui.color_edit_button_srgb(&mut c).on_hover_text("Track colour").changed() {
             t.color = Color::rgb(c[0], c[1], c[2]);
         }
-        ui.end_row();
-        ui.label("Instrument");
-        let mut drums = ch.is_percussion();
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut drums, "Drum kit").changed() {
-                ch.bank = if drums { Channel::PERCUSSION_BANK } else { 0 };
-            }
-            if !drums {
-                egui::ComboBox::from_id_salt("program").selected_text(tg_model::gm::instrument_name(ch.program)).height(400.0).show_ui(
-                    ui,
-                    |ui| {
-                        for p in 0..128u8 {
-                            ui.selectable_value(&mut ch.program, p, format!("{:3} {}", p + 1, tg_model::gm::instrument_name(p)));
-                        }
-                    },
-                );
-            }
-        });
-        ui.end_row();
-        ui.label("Transpose (offset)");
-        ui.add(egui::DragValue::new(&mut t.offset).range(-24..=24).suffix(" semitones"));
-        ui.end_row();
-        ui.label("Frets");
-        ui.add(egui::DragValue::new(&mut t.max_fret).range(12..=36));
-        ui.end_row();
-        ui.label("Tuning preset");
-        egui::ComboBox::from_id_salt("tuning").selected_text("Choose…").show_ui(ui, |ui| {
-            for p in tg_model::tuning::PRESETS {
-                if ui.selectable_label(false, p.name).clicked() {
-                    t.strings = p.strings.iter().map(|&value| GuitarString { value }).collect();
-                }
-            }
-        });
-        ui.end_row();
-        ui.label("Strings");
-        ui.vertical(|ui| {
-            let mut remove = None;
-            let n = t.strings.len();
-            for (i, s) in t.strings.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}:", i + 1));
-                    let mut v = s.value as i32;
-                    if ui
-                        .add(egui::DragValue::new(&mut v).range(0..=127).custom_formatter(|v, _| tg_model::gm::note_name(v as i32)))
-                        .changed()
-                    {
-                        s.value = v as u8;
-                    }
-                    if n > 1 && ui.small_button("✖").clicked() {
-                        remove = Some(i);
+        ui.add(egui::TextEdit::singleline(&mut t.name).font(egui::FontId::proportional(17.0)).desired_width(330.0).hint_text("Track name"));
+    });
+
+    widgets::section(ui, "Sound");
+    let mut drums = ch.is_percussion();
+    ui.horizontal(|ui| {
+        if widgets::chip(ui, "Instrument", None, !drums, true, "A pitched instrument").clicked() && drums {
+            drums = false;
+            ch.bank = 0;
+        }
+        if widgets::chip(ui, "Drum kit", None, drums, true, "Drums and percussion (General MIDI channel 10)").clicked() && !drums {
+            drums = true;
+            ch.bank = Channel::PERCUSSION_BANK;
+        }
+        if !drums {
+            egui::ComboBox::from_id_salt("program")
+                .width(200.0)
+                .selected_text(tg_model::gm::instrument_name(ch.program))
+                .height(400.0)
+                .show_ui(ui, |ui| {
+                    for p in 0..128u8 {
+                        ui.selectable_value(&mut ch.program, p, format!("{:3}  {}", p + 1, tg_model::gm::instrument_name(p)));
                     }
                 });
+        }
+    });
+
+    widgets::section(ui, "Neck");
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Frets").color(tk.text_muted));
+        ui.add(egui::DragValue::new(&mut t.max_fret).range(12..=36));
+        ui.add_space(16.0);
+        ui.label(egui::RichText::new("Transpose").color(tk.text_muted));
+        ui.add(egui::DragValue::new(&mut t.offset).range(-24..=24).custom_formatter(|v, _| match v as i32 {
+            0 => "none".to_string(),
+            v => format!("{v:+} semitones"),
+        }))
+        .on_hover_text("Shifts how the track sounds, like a capo (positive) or tuning the whole instrument down (negative)");
+    });
+
+    if drums {
+        return;
+    }
+    widgets::section(ui, "Tuning");
+    tuning_presets(ui, t, tunings);
+    ui.add_space(4.0);
+    string_list(ui, t, &tk);
+}
+
+/// The strings, highest first as in the tab: number, note with − / +
+/// semitone steps (or drag the note), and a remove button.
+fn string_list(ui: &mut egui::Ui, t: &mut TrackProps, tk: &crate::ui_kit::Tokens) {
+    let mut remove = None;
+    let n = t.strings.len();
+    egui::Frame::new().fill(tk.control.gamma_multiply(0.5)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 6)).show(
+        ui,
+        |ui| {
+            ui.set_width(356.0);
+            for (i, s) in t.strings.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    // string number in a round badge
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    ui.painter().circle_stroke(r.center(), 9.0, egui::Stroke::new(1.0, tk.text_muted));
+                    ui.painter().text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        (i + 1).to_string(),
+                        egui::FontId::proportional(11.0),
+                        tk.text_muted,
+                    );
+                    ui.add_space(4.0);
+                    if ui.small_button("−").on_hover_text("A semitone lower").clicked() && s.value > 0 {
+                        s.value -= 1;
+                    }
+                    let mut v = s.value as i32;
+                    let note = ui.add_sized(
+                        egui::vec2(52.0, 22.0),
+                        egui::DragValue::new(&mut v).range(0..=127).speed(0.15).custom_formatter(|v, _| tg_model::gm::note_name(v as i32)),
+                    );
+                    if note.on_hover_text("Drag to change").changed() {
+                        s.value = v as u8;
+                    }
+                    if ui.small_button("+").on_hover_text("A semitone higher").clicked() && s.value < 127 {
+                        s.value += 1;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if n > 1 && ui.small_button("✖").on_hover_text("Remove this string").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
             }
-            if let Some(i) = remove {
-                t.strings.remove(i);
-            }
-            if t.strings.len() < Track::MAX_STRINGS && ui.small_button("Add string").clicked() {
+        },
+    );
+    if let Some(i) = remove {
+        t.strings.remove(i);
+    }
+    if t.strings.len() < Track::MAX_STRINGS {
+        ui.horizontal(|ui| {
+            if ui.button("+ Lower string").on_hover_text("Add a string below the lowest (a fourth lower)").clicked() {
                 let low = t.strings.last().map(|s| s.value.saturating_sub(5)).unwrap_or(40);
                 t.strings.push(GuitarString { value: low });
             }
+            if ui.button("+ Higher string").on_hover_text("Add a string above the highest (a fourth higher)").clicked() {
+                let high = t.strings.first().map(|s| s.value.saturating_add(5).min(127)).unwrap_or(64);
+                t.strings.insert(0, GuitarString { value: high });
+            }
         });
-        ui.end_row();
+    }
+}
+
+/// The preset picker: built-in tunings, the user's own ("My tunings", each
+/// with a delete button), and "Save as preset…" when the strings match none.
+fn tuning_presets(ui: &mut egui::Ui, t: &mut TrackProps, tunings: &mut Vec<crate::tunings::CustomTuning>) {
+    use crate::tunings;
+    let current = tunings::matching_name(&t.strings, tunings).map(str::to_string);
+    // the name being typed for a new preset (None = not saving)
+    let save_id = egui::Id::unique("tuning_save_name");
+    let mut saving: Option<String> = ui.data(|d| d.get_temp(save_id));
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let shown = current.clone().unwrap_or_else(|| "Custom (not saved)".to_string());
+            let mut delete = None;
+            egui::ComboBox::from_id_salt("tuning").selected_text(shown).width(220.0).height(420.0).show_ui(ui, |ui| {
+                for p in tg_model::tuning::PRESETS {
+                    if ui.selectable_label(current.as_deref() == Some(p.name), p.name).clicked() {
+                        t.strings = p.strings.iter().map(|&value| GuitarString { value }).collect();
+                    }
+                }
+                if !tunings.is_empty() {
+                    ui.separator();
+                    ui.weak("My tunings");
+                    for (i, c) in tunings.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(current.as_deref() == Some(c.name.as_str()), &c.name).clicked() {
+                                t.strings = c.strings.iter().map(|&value| GuitarString { value }).collect();
+                            }
+                            if ui.small_button("✖").on_hover_text("Delete this preset").clicked() {
+                                delete = Some(i);
+                            }
+                        });
+                    }
+                }
+            });
+            if let Some(i) = delete {
+                tunings.remove(i);
+            }
+            if current.is_none() && saving.is_none() && ui.button("Save as preset…").clicked() {
+                saving = Some(tunings::suggested_name(&t.strings));
+            }
+        });
+        if let Some(mut name) = saving.take() {
+            let mut keep = true;
+            ui.horizontal(|ui| {
+                let resp = ui.add(egui::TextEdit::singleline(&mut name).desired_width(160.0).hint_text("Preset name"));
+                resp.request_focus();
+                let exists = tunings.iter().any(|c| c.name.eq_ignore_ascii_case(name.trim()));
+                let label = if exists { "Replace" } else { "Save" };
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let saved = (ui.button(label).clicked() || enter) && tunings::save(tunings, &name, &t.strings);
+                if saved || ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+            if keep {
+                saving = Some(name);
+            }
+        }
     });
+    match saving {
+        Some(name) => ui.data_mut(|d| {
+            d.insert_temp(save_id, name);
+        }),
+        None => ui.data_mut(|d| d.remove::<String>(save_id)),
+    }
 }
 
 pub const SHORTCUTS: &[(&str, &str)] = &[

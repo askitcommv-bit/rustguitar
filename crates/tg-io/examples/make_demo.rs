@@ -84,6 +84,13 @@ fn main() {
                 (_, 1) | (_, 5) => n.effect.palm_mute = true,
                 _ => {}
             }
+            // bars 9-10: let ring over every note (a run across the barline)
+            if (8..10).contains(&mi) {
+                b.voices[0].notes.iter_mut().for_each(|n| {
+                    n.effect.palm_mute = false;
+                    n.effect.let_ring = true;
+                });
+            }
             g.beats.push(b);
         }
         // bass: quarter notes

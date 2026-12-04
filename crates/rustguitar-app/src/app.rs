@@ -866,6 +866,15 @@ impl App {
                 "chord" => self.open_chord_editor(),
                 "tuner" => self.toggle_tuner(),
                 "audio" => self.open_audio_export(),
+                "track-dialog-dropc" => {
+                    // a tuning that matches no preset, plus one saved preset
+                    self.open_track_dialog(self.editor.caret.track);
+                    if let Some(Dialog::Track { props, .. }) = &mut self.dialog {
+                        props.strings = [62u8, 57, 53, 48, 43, 36].iter().map(|&value| GuitarString { value }).collect();
+                    }
+                    let baritone: Vec<GuitarString> = [59u8, 54, 50, 45, 40, 35].iter().map(|&value| GuitarString { value }).collect();
+                    crate::tunings::save(&mut self.settings.tuning_presets, "Baritone B", &baritone);
+                }
                 a if a.starts_with("gdi-pdf:") => {
                     // print through "Microsoft Print to PDF" into a file, synchronously
                     self.open_print();
@@ -1078,7 +1087,7 @@ impl eframe::App for App {
         if let Some(mut d) = self.dialog.take() {
             let mut close = false;
             let is_track = matches!(d, Dialog::Track { .. });
-            if let Some(r) = dialogs::show(&ctx, &mut d, &mut close) {
+            if let Some(r) = dialogs::show(&ctx, &mut d, &mut close, &mut self.settings.tuning_presets) {
                 self.apply_dialog(r);
             }
             if !close {

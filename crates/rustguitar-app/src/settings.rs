@@ -36,6 +36,8 @@ pub struct Settings {
     pub print: crate::print_window::PrintPrefs,
     pub tuner: crate::app::TunerPrefs,
     pub audio_export: crate::app::AudioExportPrefs,
+    /// The user's own tuning presets (Track properties).
+    pub tuning_presets: Vec<crate::tunings::CustomTuning>,
     pub last_dir: Option<PathBuf>,
 }
 
@@ -65,6 +67,7 @@ impl Default for Settings {
             print: Default::default(),
             tuner: Default::default(),
             audio_export: Default::default(),
+            tuning_presets: Vec::new(),
             last_dir: None,
         }
     }

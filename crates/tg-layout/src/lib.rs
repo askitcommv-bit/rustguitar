@@ -111,16 +111,17 @@ impl Metrics {
         // Tab only: the effect lane sits right above the tab, so the measure
         // numbers, ending brackets and chord names get rows of their own above it.
         let tab_only = opts.show_tab && !opts.show_notation;
+        // the effect lane has two rows (line effects and one-note marks)
         let tab_top = if tab_only {
-            y + 46.0 * z
+            y + 55.0 * z
         } else if opts.show_tab {
-            y + 20.0 * z
+            y + 27.0 * z
         } else {
             y
         };
         let effects_y = if tab_only { tab_top - 9.0 * z } else { y + 4.0 * z };
         let (number_up, ending_up, chord_up, chord_up_ending, text_up) =
-            if tab_only { (16.0, 30.0, 18.0, 33.0, 46.0) } else { (12.0, 22.0, 14.0, 25.0, 26.0) };
+            if tab_only { (25.0, 39.0, 27.0, 42.0, 55.0) } else { (12.0, 22.0, 14.0, 25.0, 26.0) };
         if opts.show_tab {
             y = tab_top + (strings - 1) as f32 * tab_gap;
         }
