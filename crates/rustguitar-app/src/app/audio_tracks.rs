@@ -638,8 +638,11 @@ impl App {
         }
         if browse {
             let dialog = rfd::FileDialog::new();
-            let dialog =
-                if cfg!(windows) { dialog.set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"]) } else { dialog.set_title("Where is ffmpeg?") };
+            let dialog = if cfg!(windows) {
+                dialog.set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"])
+            } else {
+                dialog.set_title("Where is ffmpeg?")
+            };
             if let Some(p) = dialog.pick_file() {
                 self.settings.ffmpeg_path = Some(p);
                 self.audio.ffmpeg_error = None;

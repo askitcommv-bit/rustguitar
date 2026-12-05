@@ -161,8 +161,12 @@ mod tests {
         assert_eq!(r.sha256_url, None);
         assert!(parse_release(br#"{"tag_name":"nightly","assets":[]}"#, "o/r", Some("RustGuitar-v")).is_err());
         assert!(
-            parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"notes.txt","browser_download_url":"u"}]}"#, "o/r", Some("RustGuitar-v"))
-                .is_err()
+            parse_release(
+                br#"{"tag_name":"v1.0.0","assets":[{"name":"notes.txt","browser_download_url":"u"}]}"#,
+                "o/r",
+                Some("RustGuitar-v")
+            )
+            .is_err()
         );
         assert!(parse_release(b"<html>rate limited</html>", "o/r", Some("RustGuitar-v")).is_err());
     }

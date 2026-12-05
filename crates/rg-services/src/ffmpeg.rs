@@ -306,5 +306,4 @@ mod tests {
         assert_eq!(install_command(Distro::Fedora), "sudo dnf install ffmpeg-free");
         assert_eq!(install_command(Distro::Arch), "sudo pacman -S ffmpeg");
     }
-
 }

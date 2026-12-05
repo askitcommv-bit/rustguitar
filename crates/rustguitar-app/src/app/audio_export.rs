@@ -225,8 +225,8 @@ impl App {
                             } else {
                                 "Needs FFmpeg (the ffmpeg package): RustGuitar shows how to install it when you export."
                             })
-                                .size(11.0)
-                                .color(tk.text_muted),
+                            .size(11.0)
+                            .color(tk.text_muted),
                         );
                     }
                     ui.horizontal(|ui| {

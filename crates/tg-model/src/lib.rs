@@ -3,6 +3,7 @@
 //! A Rust re-implementation of the TuxGuitar (`app.tuxguitar.song`) data
 //! model with a single exact time base (see [`time`]).
 
+pub mod drums;
 pub mod edit;
 pub mod effects;
 pub mod gm;

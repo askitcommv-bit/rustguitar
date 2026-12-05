@@ -86,10 +86,7 @@ impl App {
             pdf.and_then(|bytes| std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)).map_err(|e| e.to_string()));
         let opened = written.and_then(|()| crate::links::open_file(&path));
         match opened {
-            Ok(()) => self.notify(
-                format!("Opened {n} page{} in your PDF viewer: print from there", if n == 1 { "" } else { "s" }),
-                false,
-            ),
+            Ok(()) => self.notify(format!("Opened {n} page{} in your PDF viewer: print from there", if n == 1 { "" } else { "s" }), false),
             Err(e) => self.fail("Could not open the pages for printing", format!("{e}\n\nUse Export PDF… and print the file.")),
         }
     }

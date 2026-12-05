@@ -327,7 +327,11 @@ impl<'a> Ctx<'a> {
         let mut hx = ml.x + 6.0 * z;
         if m.show_notation {
             if ml.show_clef {
-                self.clef(hx, y, measure.clef);
+                if percussion {
+                    self.percussion_clef(hx, y);
+                } else {
+                    self.clef(hx, y, measure.clef);
+                }
                 hx += 30.0 * z;
             }
             if ml.staves[self.staff].show_key {
@@ -550,6 +554,17 @@ impl<'a> Ctx<'a> {
         true
     }
 
+    /// The neutral clef of a drum staff: two thick bars over the middle
+    /// three lines.
+    fn percussion_clef(&self, x: f32, y: f32) {
+        let m = self.m;
+        let z = self.z();
+        let (top, h) = (y + m.notation_top + m.staff_gap, 2.0 * m.staff_gap);
+        for dx in [6.0, 12.0] {
+            self.canvas.fill_rect(Rect::from_min_size(self.p(x + dx * z, top), 3.0 * z, h), 0.0, self.pal.ink);
+        }
+    }
+
     fn clef(&self, x: f32, y: f32, clef: Clef) {
         let m = self.m;
         let ink = self.pal.ink;
@@ -677,7 +692,7 @@ impl<'a> Ctx<'a> {
                     .notes
                     .iter()
                     .map(|n| {
-                        let p = if percussion { drum_staff_pitch(n.fret) } else { track.note_pitch(n) + written_shift };
+                        let p = if percussion { tg_model::drums::piece(n.fret).staff_pitch } else { track.note_pitch(n) + written_shift };
                         (p, n.tied, n.fret)
                     })
                     .collect();
@@ -707,9 +722,8 @@ impl<'a> Ctx<'a> {
                         self.accidental(e.x - rx * 2.4, ny, a);
                     }
                     let hollow = matches!(d.value, NoteValue::Whole | NoteValue::Half);
-                    if percussion && is_cymbal(drum_key) {
-                        self.line((e.x - rx, ny - ry), (e.x + rx, ny + ry), 1.5, color);
-                        self.line((e.x - rx, ny + ry), (e.x + rx, ny - ry), 1.5, color);
+                    if percussion {
+                        self.drum_notehead(e.x, ny, rx, ry, hollow, tg_model::drums::piece(drum_key).notehead, color);
                     } else {
                         self.notehead(e.x, ny, rx, ry, hollow, color);
                     }
@@ -752,8 +766,11 @@ impl<'a> Ctx<'a> {
                 }
             }
             let group = &heads[i..j];
+            // Drum parts in one voice are written with every stem up.
             let up = if two_voices {
                 v == 0
+            } else if percussion {
+                true
             } else {
                 let avg: f32 =
                     group.iter().flat_map(|h| h.ys.iter()).sum::<f32>() / group.iter().map(|h| h.ys.len()).sum::<usize>().max(1) as f32;
@@ -860,6 +877,48 @@ impl<'a> Ctx<'a> {
             self.canvas.closed_polyline(&pts, 1.6, color);
         } else {
             self.canvas.fill_polygon(&pts, color);
+        }
+    }
+
+    /// A drum notehead in the shape the kit table gives the piece.
+    #[allow(clippy::too_many_arguments)]
+    fn drum_notehead(&self, x: f32, y: f32, rx: f32, ry: f32, hollow: bool, shape: tg_model::drums::Notehead, color: Color) {
+        use tg_model::drums::Notehead;
+        let cross = |r: f32| {
+            self.line((x - r, y - ry), (x + r, y + ry), 1.5, color);
+            self.line((x - r, y + ry), (x + r, y - ry), 1.5, color);
+        };
+        match shape {
+            Notehead::Normal => self.notehead(x, y, rx, ry, hollow, color),
+            Notehead::X => cross(rx),
+            Notehead::CircleX => {
+                cross(rx * 0.75);
+                let c = self.p(x, y);
+                let r = rx * 1.05;
+                let pts: Vec<Point> = (0..24)
+                    .map(|i| {
+                        let t = i as f32 / 24.0 * std::f32::consts::TAU;
+                        c.offset(r * t.cos(), r * t.sin())
+                    })
+                    .collect();
+                self.canvas.closed_polyline(&pts, 1.2, color);
+            }
+            Notehead::Diamond => {
+                let pts = [self.p(x - rx, y), self.p(x, y - ry * 1.2), self.p(x + rx, y), self.p(x, y + ry * 1.2)];
+                if hollow {
+                    self.canvas.closed_polyline(&pts, 1.4, color);
+                } else {
+                    self.canvas.fill_polygon(&pts, color);
+                }
+            }
+            Notehead::Triangle => {
+                let pts = [self.p(x - rx, y + ry), self.p(x, y - ry * 1.2), self.p(x + rx, y + ry)];
+                if hollow {
+                    self.canvas.closed_polyline(&pts, 1.4, color);
+                } else {
+                    self.canvas.fill_polygon(&pts, color);
+                }
+            }
         }
     }
 
@@ -1256,25 +1315,5 @@ fn beam_group_length(ts: TimeSignature) -> Tick {
         ts.denominator.ticks() * 2
     } else {
         QUARTER
-    }
-}
-
-/// Cymbals and hi-hats are written with x noteheads.
-fn is_cymbal(key: u8) -> bool {
-    matches!(key, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59)
-}
-
-/// Staff position for drum notes (rough GM drum map on a treble staff).
-fn drum_staff_pitch(key: u8) -> i32 {
-    match key {
-        35 | 36 => 65,      // bass drum: F4
-        37 | 38 | 40 => 72, // snare: C5
-        41 | 43 => 67,      // floor toms
-        45 | 47 => 71,
-        48 | 50 => 74,
-        42 | 44 | 46 => 79, // hi-hat: G5
-        49 | 57 | 55 | 52 => 81,
-        51 | 53 | 59 => 77,
-        _ => 72,
     }
 }
