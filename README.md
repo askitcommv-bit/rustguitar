@@ -4,6 +4,8 @@ A Rust rewrite of [TuxGuitar](https://github.com/helge17/tuxguitar), the open-so
 It opens Guitar Pro 3–8, TuxGuitar and MIDI files, renders standard notation and tablature, edits them, and plays them through
 a built-in SoundFont synthesizer or any system MIDI port.
 
+**❤️ [Support RustGuitar](https://askit.fun/rustguitar/support/)**: RustGuitar is free, with no ads and no tracking. If it's useful to you, a contribution keeps it going.
+
 ```powershell
 cargo run --release -p rustguitar -- samples\demo.gp5
 ```
