@@ -10,8 +10,8 @@ a built-in SoundFont synthesizer or any system MIDI port.
 cargo run --release -p rustguitar -- samples\demo.gp5
 ```
 
-Put any `.sf2` SoundFont in `soundfont/` (next to the executable or the working directory), or pick one in **Player → Choose SoundFont**.
-Without one, RustGuitar plays through the first system MIDI port (on Windows, *Microsoft GS Wavetable Synth*).
+Put any `.sf2` SoundFont in `soundfont/` (next to the executable or the working directory), or pick one in **Player → Get SoundFonts**.
+Without one, Windows plays through *Microsoft GS Wavetable Synth*. macOS and Linux have no built-in MIDI synthesizer, so the first launch offers to download GeneralUser GS, a free General MIDI SoundFont.
 
 On Linux, build it from source with one script: see [Building on Linux](#building-on-linux).
 macOS builds are made by GitHub Actions: see [Building on macOS](#building-on-macos).
@@ -82,8 +82,8 @@ have and prints one install command for the rest.
 ### How it differs from the Windows build
 
 * **Sound:** the built-in SoundFont synthesizer plays through ALSA, which PipeWire and PulseAudio also serve. Linux has no
-  built-in MIDI synthesizer like Windows', so pick a SoundFont on first run (**Player → Get SoundFonts…** downloads a free
-  one). SoundFonts installed by the system (`fluid-soundfont-gm`, `timgm6mb-soundfont`) in `/usr/share/sounds/sf2` or
+  built-in MIDI synthesizer like Windows', so the first launch offers to download GeneralUser GS. **Player → Get SoundFonts…**
+  lists that set and others. SoundFonts installed by the system (`fluid-soundfont-gm`, `timgm6mb-soundfont`) in `/usr/share/sounds/sf2` or
   `/usr/share/soundfonts` are found by themselves. Software synths such as FluidSynth and hardware synths show up as MIDI ports;
   ALSA's silent *Midi Through* port is never chosen on its own.
 * **Online:** HTTPS goes through the system's `curl` (its certificates, and `https_proxy` / `no_proxy`), so there is still no
@@ -117,7 +117,7 @@ OpenRig tools: an Apple Silicon runner builds a universal binary (Apple silicon 
 **Actions → macOS build → Run workflow**, or push a `v*` tag (for example `v0.1.14`). The run uploads
 `RustGuitar-v<version>-macOS.dmg` and `.zip`, with `.sha256` checksums, and attaches them to the tag's GitHub release when one exists.
 
-The app is ad-hoc signed, so the first launch needs **Open Anyway** in System Settings. Developer ID signing and notarization run
+The app is ad-hoc signed, so the first launch needs **Open Anyway** in System Settings. macOS has no built-in MIDI synthesizer, so that same first launch offers to download a SoundFont (GeneralUser GS) before a song can be heard. Developer ID signing and notarization run
 only when the repository secrets are set (`MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`,
 `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`). Every push also runs the tests on macOS, without packaging, so the Mac build cannot quietly break.
 

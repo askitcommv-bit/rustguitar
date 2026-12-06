@@ -28,6 +28,7 @@ impl App {
             || self.settings.music_font_tip_seen
             || !self.score.show_notation
             || crate::fonts::music_complete()
+            || self.sound_offer
             || self.services.welcome_pending()
             || self.services.is_modal_open()
         {

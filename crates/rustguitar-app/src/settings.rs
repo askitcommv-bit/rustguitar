@@ -51,6 +51,8 @@ pub struct Settings {
     pub ffmpeg_path: Option<PathBuf>,
     /// The "install a music font" tip (systems without one) was closed: never shown again.
     pub music_font_tip_seen: bool,
+    /// The first-launch "download a SoundFont" offer was closed or completed.
+    pub sound_offer_seen: bool,
     /// Audio tracks remembered per song file.
     pub song_audio: crate::app::SongAudio,
     pub last_dir: Option<PathBuf>,
@@ -89,6 +91,7 @@ impl Default for Settings {
             tuning_presets: Vec::new(),
             ffmpeg_path: None,
             music_font_tip_seen: false,
+            sound_offer_seen: false,
             song_audio: Default::default(),
             last_dir: None,
         }

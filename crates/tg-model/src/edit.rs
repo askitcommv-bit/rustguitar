@@ -9,7 +9,7 @@
 //! the last measure.
 
 use crate::drums;
-use crate::song::{Beat, Measure, Note, Song, Voice};
+use crate::song::{Beat, Chord, Measure, Note, Song, Track, Voice};
 use crate::time::{Duration, Tick};
 
 /// One note to move onto a new sounding pitch, or a new drum key.
@@ -351,6 +351,37 @@ impl Song {
         }
         notes.sort_by_key(|n| n.string);
         v.notes = notes;
+    }
+
+    /// The track's tuning is already the new one. Rewrite its notes (and
+    /// chord diagrams) so each keeps the sounding pitch it had on `old`.
+    /// A pitch the new neck cannot play stays on its string when that string
+    /// still exists, and is dropped when it does not. Ties are cleared only
+    /// on notes that move.
+    pub fn transpose_to_tuning(&mut self, track: usize, old: &Track) {
+        let Some(new) = self.tracks.get(track) else { return };
+        let strings = new.strings.clone();
+        let offset = new.offset;
+        let max_fret = new.max_fret;
+        let neck = Track {
+            strings,
+            offset,
+            max_fret,
+            ..Track::new("", 0, &[])
+        };
+        let measures = old.measures.len().min(self.tracks[track].measures.len());
+        for mi in 0..measures {
+            let beats = old.measures[mi].beats.len().min(self.tracks[track].measures[mi].beats.len());
+            for bi in 0..beats {
+                for voice in 0..crate::song::MAX_VOICES {
+                    let notes = retarget_notes(old, &neck, &old.measures[mi].beats[bi].voices[voice].notes);
+                    self.tracks[track].measures[mi].beats[bi].voices[voice].notes = notes;
+                }
+                if let Some(chord) = old.measures[mi].beats[bi].chord.clone() {
+                    self.tracks[track].measures[mi].beats[bi].chord = Some(retarget_chord(old, &neck, &chord));
+                }
+            }
+        }
     }
 
     /// Remove the note on `string`. Returns the removed note.
@@ -704,6 +735,62 @@ impl Song {
     }
 }
 
+/// Notes of one chord or beat, highest pitch first, each kept on its string
+/// when the new tuning can play it there.
+fn retarget_notes(old: &Track, new: &Track, notes: &[Note]) -> Vec<Note> {
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by(|&a, &b| old.note_pitch(&notes[b]).cmp(&old.note_pitch(&notes[a])));
+    let mut occupied = Vec::new();
+    let mut out = vec![None; notes.len()];
+    for i in order {
+        let note = &notes[i];
+        let pitch = old.note_pitch(note);
+        if let Some((string, fret)) = new.position_for_pitch(pitch, note.string, &occupied) {
+            occupied.push(string);
+            let mut kept = note.clone();
+            if kept.string != string || kept.fret != fret {
+                kept.tied = false;
+            }
+            kept.string = string;
+            kept.fret = fret;
+            out[i] = Some(kept);
+        } else if new.string_value(note.string).is_some() && !occupied.contains(&note.string) {
+            occupied.push(note.string);
+            out[i] = Some(note.clone());
+        }
+    }
+    let mut notes: Vec<Note> = out.into_iter().flatten().collect();
+    notes.sort_by_key(|n| n.string);
+    notes
+}
+
+fn retarget_chord(old: &Track, new: &Track, chord: &Chord) -> Chord {
+    let mut pitched: Vec<(usize, u8, i32)> = Vec::new();
+    for (i, fret) in chord.strings.iter().enumerate() {
+        let Some(fret) = *fret else { continue };
+        let string = (i + 1) as u8;
+        let Some(open) = old.string_value(string) else { continue };
+        pitched.push((i, string, open as i32 + fret as i32 + old.offset as i32));
+    }
+    pitched.sort_by_key(|row| std::cmp::Reverse(row.2));
+    let mut strings = vec![None; new.strings.len()];
+    let mut occupied = Vec::new();
+    for (_, string, pitch) in pitched {
+        let Some((to, fret)) = new.position_for_pitch(pitch, string, &occupied) else { continue };
+        let idx = (to as usize).saturating_sub(1);
+        if idx < strings.len() {
+            strings[idx] = Some(fret);
+            occupied.push(to);
+        }
+    }
+    let fretted = strings.iter().flatten().copied().filter(|f| *f > 0);
+    let first_fret = match (fretted.clone().min(), fretted.max()) {
+        (Some(min), Some(max)) if max > 5 => min,
+        _ => 1,
+    };
+    Chord { name: chord.name.clone(), first_fret, strings }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,6 +849,50 @@ mod tests {
         assert_eq!(song.note(r(1), 0, 2).unwrap().fret, 5);
         assert!(!song.set_note(r(1), 0, 9, 5), "string out of range");
         assert!(!song.set_note(r(1), 0, 1, 99), "fret out of range");
+    }
+
+    #[test]
+    fn transpose_to_drop_d_keeps_the_sounding_pitch() {
+        let mut song = Song::new_default();
+        quarters(&mut song);
+        song.set_note(r(0), 0, 6, 0);
+        song.set_note(r(0), 0, 1, 0);
+        song.tracks[0].measures[0].beats[0].voices[0].notes.iter_mut().find(|n| n.string == 6).unwrap().tied = true;
+        let old = song.tracks[0].clone();
+        song.tracks[0].strings = crate::tuning::GUITAR_DROP_D.map(|value| crate::song::GuitarString { value }).to_vec();
+        song.transpose_to_tuning(0, &old);
+        assert_eq!(song.note(r(0), 0, 6).map(|n| (n.fret, n.tied)), Some((2, false)));
+        let pitch = {
+            let t = &song.tracks[0];
+            let n = t.measures[0].beats[0].voices[0].notes.iter().find(|n| n.string == 6).unwrap();
+            t.note_pitch(n)
+        };
+        assert_eq!(pitch, 40);
+        assert_eq!(song.note(r(0), 0, 1).unwrap().fret, 0);
+    }
+
+    #[test]
+    fn transpose_leaves_a_pitch_the_neck_cannot_play() {
+        let mut song = Song::new_default();
+        quarters(&mut song);
+        song.set_note(r(0), 0, 6, 0);
+        song.tracks[0].max_fret = 0;
+        let old = song.tracks[0].clone();
+        song.tracks[0].strings[5].value = 38;
+        song.transpose_to_tuning(0, &old);
+        assert_eq!(song.note(r(0), 0, 6).unwrap().fret, 0);
+    }
+
+    #[test]
+    fn transpose_follows_a_string_inserted_above() {
+        let mut song = Song::new_default();
+        quarters(&mut song);
+        song.set_note(r(0), 0, 1, 0);
+        let old = song.tracks[0].clone();
+        song.tracks[0].strings.insert(0, crate::song::GuitarString { value: 69 });
+        song.transpose_to_tuning(0, &old);
+        assert!(song.note(r(0), 0, 1).is_none());
+        assert_eq!(song.note(r(0), 0, 2).unwrap().fret, 0);
     }
 
     #[test]

@@ -139,6 +139,28 @@ impl SoundFontWindow {
         self.open
     }
 
+    /// Download GeneralUser GS, the small free General MIDI set, and switch to
+    /// it when the file checks out. A download already running is left alone.
+    pub fn download_general_user(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(e) = CATALOGUE.iter().find(|e| e.id == "generaluser-gs") else { return };
+        let resolved = self.latest.get(e.id).cloned().unwrap_or_else(|| e.pinned());
+        self.start_download(e, resolved, true);
+    }
+
+    /// Progress of the download in flight, if there is one.
+    pub fn download_progress(&self) -> Option<(String, soundfonts::Progress)> {
+        self.job.as_ref().map(|r| (r.name.clone(), r.job.progress()))
+    }
+
+    pub fn cancel_download(&mut self) {
+        if let Some(run) = &self.job {
+            run.job.cancel();
+        }
+    }
+
     /// Shows the window at once with what's on disk; the version check runs behind it.
     pub fn open(&mut self) {
         self.open = true;

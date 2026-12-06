@@ -7,6 +7,7 @@ mod audio_tracks;
 mod chords;
 mod chrome;
 mod font_tip;
+mod sound_offer;
 mod lyrics;
 mod mapping;
 mod menus;
@@ -93,6 +94,13 @@ enum AfterDiscard {
     Quit,
 }
 
+/// The tuning question opened this frame, so the Enter that submitted the
+/// track dialog must not also answer it.
+struct TuningAsk {
+    index: usize,
+    just_opened: bool,
+}
+
 pub struct App {
     doc: Document,
     editor: Editor,
@@ -119,8 +127,10 @@ pub struct App {
     /// The selection last seen by the loop (see `App::loop_follows_selection`).
     loop_seen_span: Option<tg_model::Span>,
     /// The song (and whether it had unsaved changes) when the track dialog
-    /// opened; its edits apply live.
+    /// opened, or when OK last committed; its edits apply live.
     track_edit_before: Option<(Song, bool)>,
+    /// Waiting for transpose / keep-frets after OK on a changed tuning.
+    tuning_ask: Option<TuningAsk>,
     /// In-score lyric field (Y) and the Lyrics panel (Shift+Y), `app/lyrics.rs`.
     lyric_typing: Option<lyrics::LyricTyping>,
     lyrics_panel: lyrics::LyricsPanel,
@@ -148,6 +158,8 @@ pub struct App {
     pitch_drag: Option<PitchDrag>,
     /// File > Print: preview, PDF export and printing.
     print: crate::print_window::PrintWindow,
+    /// First launch with nothing that can play: offer to download a SoundFont.
+    sound_offer: bool,
     /// A print job running in the background, reporting pages printed.
     printing: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     /// Developer screenshots (cargo feature `snapshot`).
@@ -185,6 +197,10 @@ impl App {
         playback.metronome_volume = settings.metronome_volume;
         playback.count_in = settings.count_in;
         playback.open_output(settings.soundfont.clone(), settings.midi_port.clone());
+        let sound_offer = !settings.sound_offer_seen
+            && settings.soundfont.is_none()
+            && settings.midi_port.is_none()
+            && tg_player::system_synth_port().is_none();
         playback.player.set_master_volume(settings.master_volume);
 
         if settings.layout_maps.drums.is_empty() {
@@ -224,9 +240,11 @@ impl App {
             ui_ms: 0.0,
             loop_seen_span: None,
             track_edit_before: None,
+            tuning_ask: None,
             lyric_typing: None,
             lyrics_panel: Default::default(),
             print: Default::default(),
+            sound_offer,
             printing: None,
             chord_editor: None,
             midi_in,
@@ -262,6 +280,10 @@ impl App {
         for a in actions {
             match a {
                 soundfont_window::Action::Use(path) => {
+                    if self.sound_offer {
+                        self.sound_offer = false;
+                        self.settings.sound_offer_seen = true;
+                    }
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.settings.soundfont = Some(path);
                     self.settings.midi_port = None;
@@ -611,6 +633,7 @@ impl App {
             || self.notes.has_modal()
             || self.services.is_modal_open()
             || self.soundfonts.is_open()
+            || self.sound_offer
             || ctx.egui_wants_keyboard_input()
         {
             return;
@@ -759,6 +782,7 @@ impl App {
             || self.notes.has_modal()
             || self.services.is_modal_open()
             || self.soundfonts.is_open()
+            || self.sound_offer
             || ctx.egui_wants_keyboard_input()
         {
             return;
@@ -1168,6 +1192,7 @@ impl App {
         let channel = self.doc.song.channel(track.channel_id).cloned().unwrap_or_else(|| Channel::new(track.channel_id, 25));
         self.dialog = Some(Dialog::Track { index: t, props: dialogs::TrackProps::of(track), channel });
         self.track_edit_before = Some(((*self.doc.song).clone(), self.doc.dirty));
+        self.tuning_ask = None;
     }
 
     /// Apply track properties right away: the score and the next rebuild see
@@ -1212,6 +1237,7 @@ impl App {
 
     /// The track dialog closed without OK: undo its live changes.
     fn cancel_track_dialog(&mut self) {
+        self.tuning_ask = None;
         if let Some((before, was_dirty)) = self.track_edit_before.take() {
             let channels = before.channels.clone();
             self.doc.revert_to(before);
@@ -1220,6 +1246,74 @@ impl App {
                 self.live_program(c);
             }
             self.editor.caret.clamp(&self.doc.song);
+        }
+    }
+
+    /// One undo step for everything edited since the dialog opened, then
+    /// further OKs compare against this accepted song.
+    fn finish_track_commit(&mut self, before: Song) {
+        self.doc.record_since("Track properties", before);
+        self.track_edit_before = Some(((*self.doc.song).clone(), self.doc.dirty));
+    }
+
+    /// A pitched string track (guitar, bass, anything that is not a kit)
+    /// whose open strings changed since the dialog opened or the last OK,
+    /// and which already has notes.
+    fn tuning_change_should_ask(&self, index: usize) -> bool {
+        let Some((before, _)) = &self.track_edit_before else { return false };
+        let Some(old) = before.tracks.get(index) else { return false };
+        let Some(new) = self.doc.song.tracks.get(index) else { return false };
+        old.strings != new.strings && !before.track_is_percussion(index) && !self.doc.song.track_is_percussion(index) && track_has_notes(old)
+    }
+
+    fn answer_tuning(&mut self, transpose: bool) {
+        let Some(ask) = self.tuning_ask.take() else { return };
+        if transpose && let Some(old) = self.track_edit_before.as_ref().and_then(|(s, _)| s.tracks.get(ask.index).cloned()) {
+            self.doc.tweak(|s| s.transpose_to_tuning(ask.index, &old));
+            self.editor.caret.clamp(&self.doc.song);
+        }
+        if let Some((before, _)) = self.track_edit_before.take() {
+            self.finish_track_commit(before);
+        }
+    }
+
+    /// "Shift the frets?" after a tuning change. Escape and dismissing the
+    /// window keep the fret numbers.
+    fn ask_tuning(&mut self, ctx: &egui::Context, t: Tokens) {
+        let Some(ask) = self.tuning_ask.as_mut() else { return };
+        let accept_keys = !ask.just_opened;
+        ask.just_opened = false;
+        enum Choice {
+            Transpose,
+            Keep,
+        }
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::unique("transpose_tuning")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Transpose the tablature?").size(16.0).strong().color(t.text));
+            ui.add_space(4.0);
+            ui.label(RichText::new("The tuning changed. Shift the frets so the notes keep the same pitch?").color(t.text_muted));
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = vec2(120.0, 28.0);
+                let yes = egui::Button::new(RichText::new("Transpose").color(egui::Color32::WHITE)).fill(t.accent).min_size(size);
+                if ui.add(yes).clicked() || (accept_keys && ui.input(|i| i.key_pressed(Key::Enter))) {
+                    choice = Some(Choice::Transpose);
+                }
+                if ui.add(egui::Button::new("Keep frets").min_size(size)).clicked()
+                    || (accept_keys && ui.input(|i| i.key_pressed(Key::Escape)))
+                {
+                    choice = Some(Choice::Keep);
+                }
+            });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Keep);
+        }
+        match choice {
+            None => {}
+            Some(Choice::Transpose) => self.answer_tuning(true),
+            Some(Choice::Keep) => self.answer_tuning(false),
         }
     }
 
@@ -1233,8 +1327,13 @@ impl App {
             }
             DialogResult::Track { index, props, channel, commit } => {
                 self.apply_track_props(index, &props, &channel);
-                if commit && let Some((before, _)) = self.track_edit_before.take() {
-                    self.doc.record_since("Track properties", before);
+                if commit && self.tuning_change_should_ask(index) && self.tuning_ask.is_none() {
+                    self.tuning_ask = Some(TuningAsk { index, just_opened: true });
+                } else if commit
+                    && self.tuning_ask.is_none()
+                    && let Some((before, _)) = self.track_edit_before.take()
+                {
+                    self.finish_track_commit(before);
                 }
             }
             DialogResult::Tempo { measure, bpm, to_end } => {
@@ -1676,8 +1775,11 @@ impl eframe::App for App {
             }
         }
 
-        // dialogs
-        if let Some(mut d) = self.dialog.take() {
+        // dialogs. While the tuning question is up, the track window stays
+        // undrawn so its Enter and Escape don't answer both at once.
+        if self.tuning_ask.is_none()
+            && let Some(mut d) = self.dialog.take()
+        {
             let mut close = false;
             let is_track = matches!(d, Dialog::Track { .. });
             if let Some(r) = dialogs::show(&ctx, &mut d, &mut close, &mut self.settings.tuning_presets) {
@@ -1690,10 +1792,12 @@ impl eframe::App for App {
                 self.cancel_track_dialog();
             }
         }
+        self.ask_tuning(&ctx, tk);
         if let Some(then) = self.confirm.take() {
             self.confirm_discard(&ctx, then, tk);
         }
         self.services.show(&ctx, score_rect);
+        self.sound_offer(&ctx, tk);
         self.font_tip(&ctx, score_rect);
         // with a MIDI port selected no SoundFont is in use
         let current = if self.settings.midi_port.is_none() { self.settings.soundfont.clone() } else { None };
@@ -1740,6 +1844,10 @@ impl eframe::App for App {
         self.playback.stop();
         self.services.on_exit();
     }
+}
+
+fn track_has_notes(track: &Track) -> bool {
+    track.measures.iter().any(|m| m.beats.iter().any(|b| b.voices.iter().any(|v| !v.notes.is_empty())))
 }
 
 /// A letter key as its character, so drum shortcuts can share one table.
