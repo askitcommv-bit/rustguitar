@@ -451,11 +451,11 @@ impl Song {
         }
         let old = self.headers[measure].time_signature;
         let mut last = measure;
-        for i in measure..n {
-            if i > measure && (!to_end || self.headers[i].time_signature != old) {
+        for (i, header) in self.headers.iter_mut().enumerate().skip(measure) {
+            if i > measure && (!to_end || header.time_signature != old) {
                 break;
             }
-            self.headers[i].time_signature = ts;
+            header.time_signature = ts;
             last = i;
         }
         self.update_starts();
