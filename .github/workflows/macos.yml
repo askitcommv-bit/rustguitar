@@ -14,6 +14,9 @@ jobs:
   package:
     runs-on: macos-latest
     timeout-minutes: 45
+    # A step `if` cannot read `secrets` directly. An empty certificate skips signing.
+    env:
+      MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - name: Import signing certificate
-        if: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+        if: env.MACOS_CERT_P12_BASE64 != ''
         env:
           P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
