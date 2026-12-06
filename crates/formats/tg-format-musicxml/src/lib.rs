@@ -1,4 +1,4 @@
-//! MusicXML 4.0 (.musicxml) exporter: notation and tablature staves.
+//! MusicXML 4.0: exporter (`.musicxml`) and importer (`.musicxml` and `.mxl`).
 //!
 //! [`export`] turns a [`Song`] into an uncompressed, UTF-8, partwise
 //! MusicXML 4.0 document that MuseScore, Guitar Pro, Finale, Dorico and
@@ -37,6 +37,7 @@ mod direction;
 mod divisions;
 mod drums;
 mod header;
+mod import;
 mod note;
 mod part;
 mod pitch;
@@ -45,6 +46,8 @@ mod xml;
 
 #[cfg(test)]
 mod tests;
+
+pub use import::{ImportError, import, is_musicxml, is_mxl};
 
 use tg_model::{Song, Track};
 

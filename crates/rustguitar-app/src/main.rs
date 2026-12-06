@@ -10,8 +10,11 @@ mod fonts;
 mod fret_notes;
 mod instrument_view;
 mod links;
+mod midi_in;
+mod midi_map;
 mod notifications;
 mod panels;
+mod pitch;
 mod playback;
 mod print_window;
 #[cfg(windows)]

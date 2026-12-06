@@ -8,8 +8,26 @@
 //! edits in the second voice, and silently dropped beats that overflowed
 //! the last measure.
 
+use crate::drums;
 use crate::song::{Beat, Measure, Note, Song, Voice};
 use crate::time::{Duration, Tick};
+
+/// One note to move onto a new sounding pitch, or a new drum key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PitchPlacement {
+    pub at: BeatRef,
+    pub voice: usize,
+    /// String the note is on now.
+    pub string: u8,
+    /// Sounding pitch, or the drum's staff pitch (used to order a chord).
+    pub pitch: i32,
+    /// New kit key. `None` on a pitched track.
+    pub drum: Option<u8>,
+}
+
+fn place_key(m: &PitchPlacement) -> (usize, usize, usize, usize) {
+    (m.at.track, m.at.measure, m.at.beat, m.voice.min(1))
+}
 
 /// Address of a beat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -246,6 +264,93 @@ impl Song {
             self.fix_measure(r.track, r.measure);
         }
         true
+    }
+
+    /// Move notes onto new pitches. Notes that share a beat and voice are
+    /// placed together so two of them don't land on one string: each stays
+    /// on its own string when that string can play the new pitch. A note no
+    /// string can play is left where it was. Ties are cleared only on notes
+    /// that actually move. The result lines up with `moves`; `None` means
+    /// that note did not move.
+    pub fn place_pitches(&mut self, moves: &[PitchPlacement]) -> Vec<Option<(u8, u8)>> {
+        let mut landed = vec![None; moves.len()];
+        if moves.is_empty() {
+            return landed;
+        }
+        let mut order: Vec<usize> = (0..moves.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ka = (moves[a].at.track, moves[a].at.measure, moves[a].at.beat, moves[a].voice);
+            let kb = (moves[b].at.track, moves[b].at.measure, moves[b].at.beat, moves[b].voice);
+            ka.cmp(&kb).then(moves[b].pitch.cmp(&moves[a].pitch))
+        });
+        let mut i = 0;
+        while i < order.len() {
+            let start = i;
+            let key = place_key(&moves[order[i]]);
+            i += 1;
+            while i < order.len() && place_key(&moves[order[i]]) == key {
+                i += 1;
+            }
+            self.place_pitch_group(&order[start..i], moves, &mut landed);
+        }
+        landed
+    }
+
+    fn place_pitch_group(&mut self, idxs: &[usize], moves: &[PitchPlacement], landed: &mut [Option<(u8, u8)>]) {
+        let first = moves[idxs[0]];
+        let voice_i = first.voice.min(1);
+        let Some(originals) = self.beat(first.at).and_then(|b| b.voices.get(voice_i)).map(|v| v.notes.clone()) else {
+            return;
+        };
+        let moving: Vec<u8> = idxs.iter().map(|&i| moves[i].string).collect();
+        let mut occupied: Vec<u8> = originals.iter().map(|n| n.string).filter(|s| !moving.contains(s)).collect();
+        let mut assigned: Vec<(usize, u8, u8, u8)> = Vec::new();
+        for &i in idxs {
+            let m = moves[i];
+            if assigned.iter().any(|(_, from, _, _)| *from == m.string) {
+                continue;
+            }
+            let Some(note) = originals.iter().find(|n| n.string == m.string) else { continue };
+            let place = if let Some(key) = m.drum {
+                let taken = originals.iter().any(|n| n.fret == key && !moving.contains(&n.string))
+                    || assigned.iter().any(|(_, _, _, fret)| *fret == key);
+                if taken {
+                    None
+                } else {
+                    let strings = self.tracks.get(m.at.track).map(|t| t.strings.len()).unwrap_or(0) as u8;
+                    let string = if !occupied.contains(&m.string) && (1..=strings).contains(&m.string) {
+                        Some(m.string)
+                    } else {
+                        drums::free_string(key, strings, &occupied)
+                    };
+                    string.map(|s| (s, key))
+                }
+            } else {
+                self.tracks.get(m.at.track).and_then(|t| t.position_for_pitch(m.pitch, m.string, &occupied))
+            };
+            let Some((to, fret)) = place else { continue };
+            if note.string == to && note.fret == fret {
+                continue;
+            }
+            occupied.push(to);
+            assigned.push((i, m.string, to, fret));
+        }
+        if assigned.is_empty() {
+            return;
+        }
+        let Some(v) = self.beat_mut(first.at).and_then(|b| b.voices.get_mut(voice_i)) else { return };
+        let mut notes: Vec<Note> = originals.iter().filter(|n| !assigned.iter().any(|(_, from, _, _)| n.string == *from)).cloned().collect();
+        for &(i, from, to, fret) in &assigned {
+            if let Some(mut n) = originals.iter().find(|n| n.string == from).cloned() {
+                n.string = to;
+                n.fret = fret;
+                n.tied = false;
+                notes.push(n);
+                landed[i] = Some((to, fret));
+            }
+        }
+        notes.sort_by_key(|n| n.string);
+        v.notes = notes;
     }
 
     /// Remove the note on `string`. Returns the removed note.
@@ -657,6 +762,26 @@ mod tests {
         assert_eq!(song.note(r(1), 0, 2).unwrap().fret, 5);
         assert!(!song.set_note(r(1), 0, 9, 5), "string out of range");
         assert!(!song.set_note(r(1), 0, 1, 99), "fret out of range");
+    }
+
+    #[test]
+    fn place_pitches_keeps_the_string_and_skips_what_cannot_move() {
+        let mut song = Song::new_default();
+        quarters(&mut song);
+        song.set_note(r(0), 0, 1, 0);
+        song.set_note(r(0), 0, 2, 0);
+        let at = r(0);
+        let moves = [
+            PitchPlacement { at, voice: 0, string: 1, pitch: 65, drum: None },
+            PitchPlacement { at, voice: 0, string: 2, pitch: 60, drum: None },
+        ];
+        let landed = song.place_pitches(&moves);
+        assert_eq!(landed, vec![Some((1, 1)), Some((2, 1))]);
+        assert!(!song.note(at, 0, 1).unwrap().tied);
+        // Nothing on the guitar reaches this.
+        let stuck = [PitchPlacement { at, voice: 0, string: 1, pitch: 10, drum: None }];
+        assert_eq!(song.place_pitches(&stuck), vec![None]);
+        assert_eq!(song.note(at, 0, 1).unwrap().fret, 1);
     }
 
     #[test]

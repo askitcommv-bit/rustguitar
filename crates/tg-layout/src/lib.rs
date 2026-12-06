@@ -547,6 +547,9 @@ pub struct Hit {
     pub beat: Option<usize>,
     /// Nearest string when the click was on/near the tab staff.
     pub string: Option<u8>,
+    /// Diatonic step when the click was on a notation line or space
+    /// (0 = bottom line). Drum entry turns this into a kit piece.
+    pub staff_step: Option<i32>,
 }
 
 impl Layout {
@@ -588,14 +591,21 @@ impl Layout {
         let m = &self.staves[staff].metrics;
         let ml = sys.measures.iter().find(|ml| x >= ml.x && x < ml.right())?;
         let beat = ml.beat_x(staff).iter().enumerate().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map(|(i, _)| i);
-        let string = if m.show_tab {
+        let string = if m.show_tab && m.tab_gap > 0.0 {
             let s = ((local_y - m.tab_top) / m.tab_gap).round() as i32 + 1;
             let within = local_y >= m.tab_top - m.tab_gap && local_y <= m.tab_bottom() + m.tab_gap;
             if within { Some(s.clamp(1, m.strings as i32) as u8) } else { None }
         } else {
             None
         };
-        Some(Hit { staff, track: self.staves[staff].track, measure: ml.index, beat, string })
+        let staff_step = if m.show_notation && m.staff_gap > 0.0 {
+            let step = ((m.notation_top + 4.0 * m.staff_gap - local_y) / (m.staff_gap / 2.0)).round() as i32;
+            let on_step = (local_y - m.staff_step_y(step)).abs() <= m.staff_gap * 0.35;
+            (on_step && (-4..=16).contains(&step)).then_some(step)
+        } else {
+            None
+        };
+        Some(Hit { staff, track: self.staves[staff].track, measure: ml.index, beat, string, staff_step })
     }
 
     /// x position for a score tick inside a measure (interpolated between
@@ -682,7 +692,7 @@ mod tests {
         let (sys, m) = l.measure(2).unwrap();
         let y = sys.y + l.staves[0].metrics.string_y(3);
         let hit = l.hit_test(m.beat_x(0)[0] + 1.0, y).unwrap();
-        assert_eq!(hit, Hit { staff: 0, track: 0, measure: 2, beat: Some(0), string: Some(3) });
+        assert_eq!(hit, Hit { staff: 0, track: 0, measure: 2, beat: Some(0), string: Some(3), staff_step: None });
     }
 
     #[test]

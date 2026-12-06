@@ -15,4 +15,4 @@ pub mod score;
 
 pub use canvas::{Align, Anchor, Canvas, Color, Font, Point, Rect, Scaled, pt};
 pub use palette::Palette;
-pub use score::{CaretMark, Marks, ScorePainter, Style};
+pub use score::{CaretMark, Marks, MovingNote, ScorePainter, Style};

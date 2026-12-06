@@ -1381,7 +1381,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "make-icon"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "ico",
  "tiny-skia",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "rg-services"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "log",
  "serde",
@@ -2376,12 +2376,13 @@ dependencies = [
 
 [[package]]
 name = "rustguitar"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "eframe",
  "egui",
  "env_logger",
  "log",
+ "midir",
  "mimalloc",
  "png 0.18.1",
  "rfd",
@@ -2683,18 +2684,18 @@ dependencies = [
 
 [[package]]
 name = "tg-audio"
-version = "0.1.14"
+version = "0.1.20"
 
 [[package]]
 name = "tg-chords"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-format-gpif"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-model",
@@ -2704,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-gtp"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "tg-model",
  "thiserror 2.0.21",
@@ -2712,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "tg-format-midi"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "tg-model",
  "thiserror 2.0.21",
@@ -2720,16 +2721,26 @@ dependencies = [
 
 [[package]]
 name = "tg-format-musicxml"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-io",
  "tg-model",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
+name = "tg-format-ptb"
+version = "0.1.20"
+dependencies = [
+ "tg-model",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "tg-format-tg"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "quick-xml 0.42.0",
  "tg-model",
@@ -2739,13 +2750,14 @@ dependencies = [
 
 [[package]]
 name = "tg-io"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "mimalloc",
  "tg-format-gpif",
  "tg-format-gtp",
  "tg-format-midi",
  "tg-format-musicxml",
+ "tg-format-ptb",
  "tg-format-tg",
  "tg-layout",
  "tg-midi",
@@ -2755,25 +2767,25 @@ dependencies = [
 
 [[package]]
 name = "tg-layout"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-midi"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "tg-model",
 ]
 
 [[package]]
 name = "tg-model"
-version = "0.1.14"
+version = "0.1.20"
 
 [[package]]
 name = "tg-pdf"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "flate2",
  "harfrust",
@@ -2782,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "tg-player"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "cpal",
  "log",
@@ -2798,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "tg-render"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "tg-chords",
  "tg-io",
@@ -2809,11 +2821,11 @@ dependencies = [
 
 [[package]]
 name = "tg-stretch"
-version = "0.1.14"
+version = "0.1.20"
 
 [[package]]
 name = "tg-tuner"
-version = "0.1.14"
+version = "0.1.20"
 dependencies = [
  "cpal",
  "log",

@@ -1,7 +1,7 @@
 # RustGuitar
 
 A Rust rewrite of [TuxGuitar](https://github.com/helge17/tuxguitar), the open-source tablature editor and player.
-It opens Guitar Pro 3–8, TuxGuitar and MIDI files, renders standard notation and tablature, edits them, and plays them through
+It opens Guitar Pro 3–8, TuxGuitar, MIDI, MusicXML and Power Tab 1.7 files, renders standard notation and tablature, edits them, and plays them through
 a built-in SoundFont synthesizer or any system MIDI port.
 
 **❤️ [Support RustGuitar](https://askit.fun/rustguitar/support/)**: RustGuitar is free, with no ads and no tracking. If it's useful to you, a contribution keeps it going.
@@ -14,6 +14,7 @@ Put any `.sf2` SoundFont in `soundfont/` (next to the executable or the working 
 Without one, RustGuitar plays through the first system MIDI port (on Windows, *Microsoft GS Wavetable Synth*).
 
 On Linux, build it from source with one script: see [Building on Linux](#building-on-linux).
+macOS builds are made by GitHub Actions: see [Building on macOS](#building-on-macos).
 
 ## Building on Linux
 
@@ -108,6 +109,18 @@ have and prints one install command for the rest.
   ALSA sequencer, so MIDI ports aren't available there (the built-in synth works).
 * `RUST_LOG=info rustguitar` prints diagnostics to the terminal, such as which font files it uses.
 
+## Building on macOS
+
+The Windows and Linux machines this project is built on cannot produce a Mac app. GitHub Actions does it, the same way as the
+OpenRig tools: an Apple Silicon runner builds a universal binary (Apple silicon and Intel) for macOS 11 and newer.
+
+**Actions → macOS build → Run workflow**, or push a `v*` tag (for example `v0.1.14`). The run uploads
+`RustGuitar-v<version>-macOS.dmg` and `.zip`, with `.sha256` checksums, and attaches them to the tag's GitHub release when one exists.
+
+The app is ad-hoc signed, so the first launch needs **Open Anyway** in System Settings. Developer ID signing and notarization run
+only when the repository secrets are set (`MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`,
+`APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`). Every push also runs the tests on macOS, without packaging, so the Mac build cannot quietly break.
+
 ## Building a Windows release
 
 Every build handed out has its own version. Bump `version` under `[workspace.package]` in `Cargo.toml` (patch number: 0.1.1, 0.1.2, …),
@@ -174,7 +187,8 @@ command instead of downloading. The state files live in the app's data folder (`
 | `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader |
 | `formats/tg-format-tg` | TuxGuitar `.tg` 2.0 reader and writer |
 | `formats/tg-format-midi` | Standard MIDI file importer |
-| `formats/tg-format-musicxml` | MusicXML 4.0 exporter (notation and tab staves) |
+| `formats/tg-format-musicxml` | MusicXML 4.0 reader and writer (`.musicxml`, compressed `.mxl`) |
+| `formats/tg-format-ptb` | Power Tab 1.7 (`.ptb`) reader |
 | `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs; FFmpeg and SoundFont downloads (HTTPS through WinHTTP or curl, no GUI) |
 | `rustguitar-app` | The egui desktop application |
 
@@ -182,9 +196,15 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
 
 ## Selection, clipboard and multi-track view
 
-* **Select** beats by dragging across the score from any note, with Shift+Left/Right or Shift+click, whole measures with
+* **Select** beats by dragging across the tablature or an empty part of the staff, with Shift+drag from a note,
+  Shift+Left/Right or Shift+click, whole measures with
   Ctrl+Shift+Left/Right, all measures of a track with Ctrl+A. A selection belongs to the current track (and, for beats, the current
   voice); Escape clears it. Right-click the score for Loop selection, cut, copy, paste and delete.
+* **Move notes** on the staff by dragging a notehead up or down, or with Up and Down. Each step is one line or
+  space, spelled in the key. A chord moves together unless one of its noteheads was clicked; a selection moves
+  together. Those notes are drawn in cyan (the noteheads and the tab numbers), so the group is visible before
+  and while it moves. Clicking an empty staff position enters a note there. Dragging there, or dragging the tablature, still
+  selects. Alt+Up and Alt+Down change string. One drag is one undo step.
 * **Copy / cut / paste / delete** with Ctrl+C / Ctrl+X / Ctrl+V / Delete (also in the Edit menu). Each is one undo step.
   * Beats paste by *insertion* before the caret (or replace a selected beat range); later beats move on and measures are appended as needed.
   * Measures paste by *replacing* measures of the current track from the caret, in any track, appending measures past the end of the song.
@@ -206,7 +226,15 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
 * **Fretboard:** shows every note of the current measure (the caret's, or the playing one) dimmed, with a count for repeated
   positions. The caret's beat is lit when stopped. While playing, the notes sounding right now are lit, taken from the player's note
   spans, so ties, let-ring and long notes stay lit for as long as they really sound. The measure's notes are collected once per edit
-  (`fret_notes.rs`).
+  (`fret_notes.rs`). On a drum track that panel is the kit instead: click a pad, click the drum staff, or use the kit keys
+  (K kick, S snare, H closed hi-hat, O open, F pedal, C crash, R ride, B ride bell, T/Y/U toms, J/M floor toms, D side stick,
+  E splash, Q china). A second click removes the piece. Shift+Y is still lyrics, digits still enter a GM number, and A, G and L
+  stay accent, ghost and tie.
+* **MIDI input:** Player → Input picks a keyboard or a kit. Mapping is As played (a key is its own pitch, a pad is its GM
+  drum), or a Keyboard, Guitar or Drum kit layout. Choosing a layout shows it and highlights the next unmapped key, fret or
+  pad: tap the controller to store it, or click any item to map that one instead. A key that is already mapped plays,
+  including while the picture is still open. Clear forgets that layout. Note-on adds a note
+  and does not toggle it off. The device and the layouts are remembered.
 
 The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `paste_clip`) and the multi-staff layout in `tg-layout`
 (`layout_tracks`); the app only maps keys and the selection onto them.
@@ -223,7 +251,8 @@ The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `pa
   is a link. A 2-page song takes about 20 ms.
 * The screen, the PDF and the printer draw through one painter (`tg-render`), so all three show exactly the same notation.
 * **File → Export → MusicXML** writes every track with a notation and a tab staff (string/fret, tuning, capo), drums as unpitched
-  notes, chord symbols with frames, lyrics, repeats and endings, tuplets, two voices and the guitar techniques.
+  notes, chord symbols with frames, lyrics, repeats and endings, tuplets, two voices and the guitar techniques. Opening a
+  `.musicxml` or `.mxl` file reads that back, and also notation-only parts (the fret is chosen from the pitch).
 
 ## Audio export: stems and mix
 
@@ -348,8 +377,8 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 
 TuxGuitar has about 268k lines of Java. These parts are not in RustGuitar yet:
 
-* SVG, LilyPond and ASCII export, and MusicXML import.
-* Power Tab (`.ptb`) and TablEdit (`.tef`) import.
+* SVG, LilyPond and ASCII export.
+* TablEdit (`.tef`) import.
 * Paste-special options (TuxGuitar's measure "insert" mode, copying headers), and copying between files through the system clipboard
   (the clip stays inside the app).
 * Plugins, translations, and the Android app.

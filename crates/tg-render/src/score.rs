@@ -28,9 +28,19 @@ pub struct CaretMark {
     pub string: u8,
 }
 
+/// One note whose head is drawn in [`Palette::moving`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovingNote {
+    pub track: usize,
+    pub measure: usize,
+    pub beat: usize,
+    pub voice: usize,
+    pub string: u8,
+}
+
 /// Interactive marks drawn over the score (all empty on paper).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Marks {
+pub struct Marks<'a> {
     pub caret: Option<CaretMark>,
     /// Selected range of the caret's track.
     pub selection: Option<Span>,
@@ -38,6 +48,16 @@ pub struct Marks {
     pub play: Option<(usize, Tick)>,
     /// Track whose name is highlighted in the multi-track gutter.
     pub current_track: Option<usize>,
+    /// Notes a pitch edit will move. Empty on paper.
+    pub moving: &'a [MovingNote],
+}
+
+/// Ink for one notehead: `hi` when `note` is in the pitch-edit set.
+fn moving_ink(base: Color, hi: Color, moving: &[MovingNote], note: MovingNote) -> Color {
+    if hi.is_transparent() {
+        return base;
+    }
+    if moving.contains(&note) { hi } else { base }
 }
 
 /// Draws systems of one layout. `origin` is where the layout's (0, 0) lands
@@ -51,13 +71,13 @@ pub struct ScorePainter<'a> {
 }
 
 impl ScorePainter<'_> {
-    pub fn system(&self, sys: &SystemLayout, marks: &Marks) {
+    pub fn system(&self, sys: &SystemLayout, marks: &Marks<'_>) {
         self.system_in(sys, marks, None);
     }
 
     /// Draw only the measures that overlap `x0..x1` (layout x): a
     /// single-line score can be thousands of measures wide.
-    pub fn system_in(&self, sys: &SystemLayout, marks: &Marks, visible: Option<(f32, f32)>) {
+    pub fn system_in(&self, sys: &SystemLayout, marks: &Marks<'_>, visible: Option<(f32, f32)>) {
         let Some(first) = sys.measures.first() else { return };
         let x0 = first.x;
         let z = self.layout.zoom;
@@ -98,7 +118,7 @@ impl ScorePainter<'_> {
 
     /// Track names pinned at layout x `x` (the left edge of the view when a
     /// single-line score is scrolled), over a strip of paper.
-    pub fn sticky_labels(&self, sys: &SystemLayout, x: f32, marks: &Marks) {
+    pub fn sticky_labels(&self, sys: &SystemLayout, x: f32, marks: &Marks<'_>) {
         let w = self.layout.label_width;
         if w <= 0.0 {
             return;
@@ -144,6 +164,7 @@ struct Ctx<'a> {
 /// One drawable voice entry inside a measure.
 struct Entry<'a> {
     x: f32,
+    beat: usize,
     voice: &'a Voice,
     offset: Tick,
 }
@@ -217,7 +238,7 @@ impl<'a> Ctx<'a> {
         self.canvas.fill_rect(r, 0.0, self.pal.select);
     }
 
-    fn system(&self, sys: &SystemLayout, marks: &Marks, first_staff: bool, visible: Option<(f32, f32)>) {
+    fn system(&self, sys: &SystemLayout, marks: &Marks<'_>, first_staff: bool, visible: Option<(f32, f32)>) {
         let m = self.m;
         let y = sys.y;
         let Some(first) = sys.measures.first() else { return };
@@ -282,7 +303,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn measure(&self, ml: &MeasureLayout, y: f32, first_in_system: bool, last_in_system: bool, first_staff: bool, marks: &Marks) {
+    fn measure(&self, ml: &MeasureLayout, y: f32, first_in_system: bool, last_in_system: bool, first_staff: bool, marks: &Marks<'_>) {
         let m = self.m;
         let z = self.z();
         let pal = self.pal;
@@ -387,14 +408,14 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(_, b)| !b.voices[v].empty)
-                .filter_map(|(bi, b)| beat_x.get(bi).map(|&x| Entry { x, voice: &b.voices[v], offset: b.start - h.start }))
+                .filter_map(|(bi, b)| beat_x.get(bi).map(|&x| Entry { x, beat: bi, voice: &b.voices[v], offset: b.start - h.start }))
                 .collect();
             if entries.is_empty() {
                 continue;
             }
             let color = if v == 0 { pal.ink } else { pal.voice2 };
             if m.show_notation {
-                self.notation_voice(y, &entries, measure, track, h, v, two_voices, percussion, color);
+                self.notation_voice(y, &entries, measure, track, h, v, two_voices, percussion, color, ml.index, marks.moving);
             } else if m.show_tab && v == 0 {
                 self.tab_rhythm(y, &entries, h, color);
             }
@@ -406,7 +427,7 @@ impl<'a> Ctx<'a> {
                     continues_into: if last_in_system { Vec::new() } else { edge_kinds(track, Some(ml.index + 1), v, false) },
                 };
                 // a run only continues when this measure's edge note has it too
-                self.tab_voice(y, &entries, v, color, play_at, lines);
+                self.tab_voice(y, &entries, v, color, play_at, lines, ml.index, marks.moving);
             }
         }
 
@@ -629,24 +650,24 @@ impl<'a> Ctx<'a> {
                 step += 7;
             }
             let sy = y + m.staff_step_y(step - bottom);
-            self.accidental(x + 4.0 * self.z(), sy, sym);
+            self.accidental(x + 4.0 * self.z(), sy, sym, self.pal.ink);
             x += 8.0 * self.z();
         }
         x + 4.0 * self.z()
     }
 
     /// An accidental centred on its line or space (the flat by its bowl).
-    fn accidental(&self, x: f32, y: f32, a: Accidental) {
+    fn accidental(&self, x: f32, y: f32, a: Accidental, color: Color) {
         let (s, frac, height) = match a {
             Accidental::Sharp => ("♯", 0.5, 2.6),
             Accidental::Flat => ("♭", 0.25, 2.3),
             Accidental::Natural => ("♮", 0.5, 2.6),
         };
-        if self.music_font && self.glyph_on(s, x, y, frac, height, self.pal.ink) {
+        if self.music_font && self.glyph_on(s, x, y, frac, height, color) {
             return;
         }
         let dy = if a == Accidental::Flat { -2.0 * self.z() } else { 0.0 };
-        self.glyph(x, y + dy, Anchor::CENTER_CENTER, s, 15.0, self.pal.ink);
+        self.glyph(x, y + dy, Anchor::CENTER_CENTER, s, 15.0, color);
     }
 
     // ----- standard notation -----
@@ -663,12 +684,14 @@ impl<'a> Ctx<'a> {
         two_voices: bool,
         percussion: bool,
         color: Color,
+        measure_index: usize,
+        moving: &[MovingNote],
     ) {
         let m = self.m;
         let z = self.z();
         let bottom = notation::bottom_line_step(measure.clef);
         // Guitar-family parts are written an octave above sounding pitch.
-        let written_shift = if track.strings.iter().map(|s| s.value).min().unwrap_or(60) < 55 { 12 } else { 0 };
+        let written_shift = notation::written_shift(track.strings.iter().map(|s| s.value).min().unwrap_or(60));
         let mut acc = AccidentalState::new(measure.key_signature);
         let rx = m.staff_gap * 0.62;
         let ry = m.staff_gap * 0.45;
@@ -687,17 +710,17 @@ impl<'a> Ctx<'a> {
             let d = e.voice.duration;
             let mut ys = Vec::new();
             if !e.voice.is_rest() {
-                let mut pitches: Vec<(i32, bool, u8)> = e
+                let mut pitches: Vec<(i32, bool, u8, u8)> = e
                     .voice
                     .notes
                     .iter()
                     .map(|n| {
                         let p = if percussion { tg_model::drums::piece(n.fret).staff_pitch } else { track.note_pitch(n) + written_shift };
-                        (p, n.tied, n.fret)
+                        (p, n.tied, n.fret, n.string)
                     })
                     .collect();
                 pitches.sort();
-                for (pitch, tied, drum_key) in pitches {
+                for (pitch, tied, drum_key, string) in pitches {
                     let sp = notation::spell(pitch, if percussion { 0 } else { measure.key_signature });
                     let rel = sp.step - bottom;
                     let ny = y + m.staff_step_y(rel);
@@ -715,23 +738,29 @@ impl<'a> Ctx<'a> {
                         self.line((lx.0, ly), (lx.1, ly), 1.0, color);
                         s += 2;
                     }
+                    let head = moving_ink(
+                        color,
+                        self.pal.moving,
+                        moving,
+                        MovingNote { track: self.track, measure: measure_index, beat: e.beat, voice: v, string },
+                    );
                     if !percussion
                         && !tied
                         && let Some(a) = acc.print(sp)
                     {
-                        self.accidental(e.x - rx * 2.4, ny, a);
+                        self.accidental(e.x - rx * 2.4, ny, a, head);
                     }
                     let hollow = matches!(d.value, NoteValue::Whole | NoteValue::Half);
                     if percussion {
-                        self.drum_notehead(e.x, ny, rx, ry, hollow, tg_model::drums::piece(drum_key).notehead, color);
+                        self.drum_notehead(e.x, ny, rx, ry, hollow, tg_model::drums::piece(drum_key).notehead, head);
                     } else {
-                        self.notehead(e.x, ny, rx, ry, hollow, color);
+                        self.notehead(e.x, ny, rx, ry, hollow, head);
                     }
                     if d.dotted || d.double_dotted {
                         let dy = if rel % 2 == 0 { -m.staff_gap / 2.0 } else { 0.0 };
-                        self.dot(e.x + rx * 2.0, ny + dy, 1.6 * z, color);
+                        self.dot(e.x + rx * 2.0, ny + dy, 1.6 * z, head);
                         if d.double_dotted {
-                            self.dot(e.x + rx * 2.8, ny + dy, 1.6 * z, color);
+                            self.dot(e.x + rx * 2.8, ny + dy, 1.6 * z, head);
                         }
                     }
                     ys.push(ny);
@@ -1018,7 +1047,18 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn tab_voice(&self, y: f32, entries: &[Entry], v: usize, color: Color, play_at: Option<Tick>, lines: LineRuns) {
+    #[allow(clippy::too_many_arguments)]
+    fn tab_voice(
+        &self,
+        y: f32,
+        entries: &[Entry],
+        v: usize,
+        color: Color,
+        play_at: Option<Tick>,
+        lines: LineRuns,
+        measure_index: usize,
+        moving: &[MovingNote],
+    ) {
         let m = self.m;
         let z = self.z();
         let pal = self.pal;
@@ -1053,7 +1093,7 @@ impl<'a> Ctx<'a> {
                 } else if n.tied {
                     pal.faint
                 } else {
-                    color
+                    moving_ink(color, pal.moving, moving, MovingNote { track: self.track, measure: measure_index, beat: e.beat, voice: v, string: n.string })
                 };
                 self.text(e.x, sy, Anchor::CENTER_CENTER, &s, font, c);
                 if let Some(g) = ef.grace {

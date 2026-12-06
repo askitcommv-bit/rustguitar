@@ -17,6 +17,9 @@ pub struct Palette {
     pub play: Color,
     pub play_bg: Color,
     pub select: Color,
+    /// Noteheads (and tab numbers) of the notes a pitch edit will move.
+    /// Transparent on paper, where nothing is being edited.
+    pub moving: Color,
     /// Fill behind tab numbers that are sounding right now.
     pub sounding: Color,
     /// Measure numbers.
@@ -38,6 +41,7 @@ impl Palette {
             play: Color::TRANSPARENT,
             play_bg: Color::TRANSPARENT,
             select: Color::TRANSPARENT,
+            moving: Color::TRANSPARENT,
             sounding: Color::TRANSPARENT,
             number: Color::gray(90),
             lyrics: Color::BLACK,

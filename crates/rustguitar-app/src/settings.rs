@@ -9,6 +9,15 @@ pub struct Settings {
     pub soundfont: Option<PathBuf>,
     /// Use a system MIDI port instead of the built-in synth.
     pub midi_port: Option<String>,
+    /// MIDI input (a keyboard or a drum kit). `None` listens to nothing.
+    pub midi_input: Option<String>,
+    /// Old learned drum pads (incoming note, GM key). Folded into
+    /// [`Self::layout_maps`] once, then left empty.
+    pub drum_map: Vec<(u8, u8)>,
+    /// Which picture the controller plays. `None` plays notes as they arrive.
+    pub input_layout: Option<crate::midi_map::LayoutKind>,
+    /// Keys learned for each layout.
+    pub layout_maps: crate::midi_map::LayoutMaps,
     pub zoom: f32,
     pub show_notation: bool,
     pub show_tab: bool,
@@ -52,6 +61,10 @@ impl Default for Settings {
         Settings {
             soundfont: None,
             midi_port: None,
+            midi_input: None,
+            drum_map: Vec::new(),
+            input_layout: None,
+            layout_maps: Default::default(),
             zoom: 1.0,
             show_notation: true,
             show_tab: true,
@@ -105,6 +118,8 @@ impl Settings {
         // Debian/Ubuntu, then Fedora/Arch/openSUSE
         #[cfg(all(unix, not(target_os = "macos")))]
         dirs.extend(["/usr/share/sounds/sf2", "/usr/share/soundfonts"].map(PathBuf::from));
+        #[cfg(target_os = "macos")]
+        dirs.extend(["/opt/homebrew/share/soundfonts", "/usr/local/share/soundfonts", "/Library/Audio/Sounds/Banks"].map(PathBuf::from));
         dirs
     }
 

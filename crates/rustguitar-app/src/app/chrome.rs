@@ -179,7 +179,12 @@ impl App {
             crate::ui_kit::set_dark(ui.ctx(), dark);
         }
         widgets::divider(ui);
-        widgets::icon_toggle(ui, &mut self.settings.show_fretboard, Icon::Fretboard, "Instrument panel (guitar neck or piano keys)");
+        widgets::icon_toggle(
+            ui,
+            &mut self.settings.show_fretboard,
+            Icon::Fretboard,
+            "Instrument panel (guitar neck, piano keys or drum pads)",
+        );
         widgets::icon_toggle(ui, &mut self.settings.show_inspector, Icon::Sidebar, "Edit panel");
         widgets::divider(ui);
         widgets::icon_toggle(ui, &mut self.score.multi_track, Icon::Tracks, "All tracks (multi-track view)");

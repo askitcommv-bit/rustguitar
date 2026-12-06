@@ -79,6 +79,41 @@ pub fn bottom_line_step(clef: Clef) -> i32 {
     }
 }
 
+/// Guitar-family parts are written an octave above sounding pitch.
+/// `lowest_open` is the lowest open string, in MIDI.
+pub fn written_shift(lowest_open: u8) -> i32 {
+    if lowest_open < 55 { 12 } else { 0 }
+}
+
+/// Staff step of a written pitch (0 = bottom line), spelled in `key`.
+pub fn staff_step_of(midi: i32, clef: Clef, key: i8) -> i32 {
+    spell(midi, key).step - bottom_line_step(clef)
+}
+
+/// Written pitch of a staff step, spelled the way the key signature would.
+pub fn pitch_at_step(step: i32, clef: Clef, key: i8) -> i32 {
+    midi_of_step(step + bottom_line_step(clef), key)
+}
+
+/// Move `midi` by diatonic steps, spelling the arrival in `key`.
+pub fn shift_diatonic(midi: i32, key: i8, steps: i32) -> i32 {
+    midi_of_step(spell(midi, key).step + steps, key)
+}
+
+fn midi_of_step(abs_step: i32, key: i8) -> i32 {
+    let letter = abs_step.rem_euclid(7);
+    let octave = abs_step.div_euclid(7);
+    // C D E F G A B
+    const PC: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+    let mut midi = (octave + 1) * 12 + PC[letter as usize];
+    midi += match key_accidental(letter, key) {
+        Accidental::Sharp => 1,
+        Accidental::Flat => -1,
+        Accidental::Natural => 0,
+    };
+    midi
+}
+
 /// Tracks the accidentals already written in a measure.
 pub struct AccidentalState {
     key: i8,
@@ -129,5 +164,20 @@ mod tests {
         let mut g = AccidentalState::new(1); // G major: F#
         assert_eq!(g.print(spell(66, 1)), None);
         assert_eq!(g.print(spell(65, 1)), Some(Accidental::Natural));
+    }
+
+    #[test]
+    fn staff_step_round_trips_through_the_key() {
+        assert_eq!(pitch_at_step(0, Clef::Treble, 0), 64);
+        assert_eq!(staff_step_of(64, Clef::Treble, 0), 0);
+        assert_eq!(pitch_at_step(1, Clef::Treble, 0), 65);
+        assert_eq!(pitch_at_step(1, Clef::Treble, 1), 66); // G major: the F line is F#
+        assert_eq!(shift_diatonic(64, 0, 1), 65);
+        assert_eq!(shift_diatonic(64, 0, -1), 62);
+        assert_eq!(shift_diatonic(64, 1, 1), 66);
+        assert_eq!(shift_diatonic(66, 1, 1), 67);
+        assert_eq!(shift_diatonic(64, 0, 7), 76);
+        assert_eq!(written_shift(40), 12);
+        assert_eq!(written_shift(60), 0);
     }
 }

@@ -334,6 +334,46 @@ impl App {
         if item(ui, "All notes off (panic)", "") {
             self.playback.player.panic();
         }
+        ui.separator();
+        ui.weak("Input");
+        let input_none = self.settings.midi_input.is_none();
+        if ui.radio(input_none, "No MIDI input").clicked() {
+            self.settings.midi_input = None;
+            let _ = self.midi_in.open(None);
+        }
+        for port in crate::midi_in::MidiIn::ports() {
+            let sel = self.settings.midi_input.as_deref() == Some(port.as_str());
+            if ui.radio(sel, &port).clicked() {
+                self.settings.midi_input = Some(port.clone());
+                if let Err(e) = self.midi_in.open(Some(&port)) {
+                    self.notify(e, true);
+                }
+            }
+        }
+        ui.separator();
+        ui.weak("Mapping");
+        let as_played = self.settings.input_layout.is_none();
+        if ui.radio(as_played, "As played").on_hover_text("A key plays its own pitch. On a drum track it plays that GM drum.").clicked() {
+            self.settings.input_layout = None;
+            self.mapping = None;
+            self.armed = None;
+        }
+        for kind in crate::midi_map::LayoutKind::ALL {
+            let sel = self.settings.input_layout == Some(kind);
+            if ui
+                .radio(sel, kind.label())
+                .on_hover_text("Click any key, fret or pad, or follow the highlight, and tap it on your controller.")
+                .clicked()
+            {
+                self.begin_mapping(kind);
+                ui.close();
+            }
+        }
+        if self.settings.input_layout.is_some() && ui.button("Clear map").on_hover_text("Forget every key in the selected layout").clicked()
+        {
+            self.clear_input_layout();
+            ui.close();
+        }
     }
 
     fn view_menu(&mut self, ui: &mut Ui) {
@@ -355,7 +395,7 @@ impl App {
         }
         ui.separator();
         ui.checkbox(&mut self.settings.show_inspector, "Edit panel");
-        ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys)");
+        ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys / drums)");
         ui.checkbox(&mut self.score.follow, "Follow playback");
         ui.horizontal(|ui| {
             ui.label("Zoom");

@@ -38,3 +38,15 @@ jobs:
       - run: scripts/build-linux.sh --install
       - run: test -x ~/.local/bin/rustguitar && desktop-file-validate ~/.local/share/applications/fun.askit.RustGuitar.desktop
       - run: scripts/build-linux.sh --uninstall && test ! -e ~/.local/bin/rustguitar
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Compile and test only. The universal dmg is scripts/package-macos.sh, on a tag or a manual run
+      # (.github/workflows/macos.yml), so this job does not spend a packaging run on every push.
+      - run: cargo test --workspace --locked

@@ -160,6 +160,16 @@ pub fn from_shortcut(ch: char) -> Option<u8> {
     KIT.iter().find(|p| p.shortcut == Some(ch)).map(|p| p.key)
 }
 
+/// Natural pitch of a diatonic step on a treble-read staff.
+/// Step 0 is the bottom line (E4); each step is one letter up.
+pub fn pitch_on_step(step: i32) -> i32 {
+    // Semitone offset from E within the octave: E F G A B C D.
+    const FROM_E: [i32; 7] = [0, 1, 3, 5, 7, 8, 10];
+    let oct = step.div_euclid(7);
+    let i = step.rem_euclid(7) as usize;
+    64 + oct * 12 + FROM_E[i]
+}
+
 /// The kit piece a click at `staff_pitch` (natural pitch of a line or
 /// space, treble-read) enters: the piece most often written there (ride
 /// rather than high tom on the top line, snare rather than side stick on
@@ -220,6 +230,9 @@ mod tests {
 
     #[test]
     fn staff_click_prefers_main_piece() {
+        assert_eq!(pitch_on_step(0), 64);
+        assert_eq!(pitch_on_step(1), F4);
+        assert_eq!(key_at(pitch_on_step(1)), Some(36));
         assert_eq!(key_at(C5), Some(38));
         assert_eq!(key_at(F5), Some(51));
         assert_eq!(key_at(E5), Some(48));

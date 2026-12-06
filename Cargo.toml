@@ -8,6 +8,7 @@ members = [
     "crates/formats/tg-format-tg",
     "crates/formats/tg-format-midi",
     "crates/formats/tg-format-musicxml",
+    "crates/formats/tg-format-ptb",
     "crates/tg-midi",
     "crates/tg-player",
     "crates/tg-layout",
@@ -23,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.14"
+version = "0.1.20"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/helge17/tuxguitar"
@@ -39,6 +40,7 @@ tg-format-gpif = { path = "crates/formats/tg-format-gpif" }
 tg-format-tg = { path = "crates/formats/tg-format-tg" }
 tg-format-midi = { path = "crates/formats/tg-format-midi" }
 tg-format-musicxml = { path = "crates/formats/tg-format-musicxml" }
+tg-format-ptb = { path = "crates/formats/tg-format-ptb" }
 tg-render = { path = "crates/tg-render" }
 tg-chords = { path = "crates/tg-chords" }
 tg-tuner = { path = "crates/tg-tuner" }

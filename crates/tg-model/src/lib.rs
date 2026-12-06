@@ -13,7 +13,7 @@ pub mod song;
 pub mod time;
 pub mod tuning;
 
-pub use edit::{BeatRef, Clip, Span};
+pub use edit::{BeatRef, Clip, PitchPlacement, Span};
 pub use effects::*;
 pub use song::*;
 pub use time::*;

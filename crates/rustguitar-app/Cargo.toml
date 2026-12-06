@@ -34,6 +34,8 @@ env_logger = { version = "0.11", default-features = false }
 # 2-4x faster parsing, cloning (undo snapshots) and sequence builds than
 # the Windows system allocator (see crates/tg-io/examples/bench.rs).
 mimalloc = { version = "0.1", default-features = false }
+# MIDI input. Already linked through tg-player; named here so the app can open a port.
+midir = "0.11"
 # Developer screenshots of the app's own frame (see src/snapshot.rs); off in release builds.
 png = { version = "0.18", optional = true }
 

@@ -5,6 +5,7 @@ use crate::editor::{Editor, Toggle};
 use crate::fonts;
 use crate::ui_kit::{Icon, Tokens, widgets};
 use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use tg_model::drums;
 use tg_model::*;
 
 /// Something a panel asks the app to do.
@@ -22,6 +23,22 @@ pub enum PanelAction {
     },
     /// A piano key was clicked: enter this (sounding) pitch at the caret.
     Key(i32),
+    /// A drum pad was clicked (GM key). While a drum layout is being mapped,
+    /// this chooses the pad instead of entering the note.
+    Drum(u8),
+    /// The pointer dragged onto this fret: sound it, don't write it.
+    AuditionFret {
+        string: u8,
+        fret: u8,
+    },
+    /// The pointer dragged onto this piano key.
+    AuditionKey(i32),
+    /// The pointer dragged onto this drum pad.
+    AuditionDrum(u8),
+    /// Leave MIDI mapping. The layout stays selected for playing.
+    MappingDone,
+    /// Forget every key in the layout being mapped.
+    MappingClear,
     /// Show the track as a neck or as keys.
     InstrumentView(crate::instrument_view::ViewKind),
     TrackMute(usize, bool),
@@ -503,17 +520,23 @@ pub struct FretMarks<'a> {
     pub lit: &'a [(u8, u8)],
     /// Lit marks use the playback colour (else the accent).
     pub playing: bool,
+    /// Positions already bound to a controller key.
+    pub mapped: &'a [(u8, u8)],
+    /// The position waiting for the next controller key.
+    pub armed: Option<(u8, u8)>,
 }
 
 /// Fretboard: the measure's notes dimmed, the caret beat (or the sounding
-/// notes while playing) lit; click a fret to enter a note.
+/// notes while playing) lit. A click enters a fret. Dragging sounds each
+/// fret the pointer crosses.
 pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8, out: &mut Vec<PanelAction>) {
     let t = Tokens::of(ui);
     let strings = track.strings.len().max(1);
-    let frets = 24usize.min(track.max_fret as usize).max(1);
+    let lit_fret = marks.lit.iter().map(|(_, f)| *f as usize).max().unwrap_or(0);
+    let frets = 24.max(lit_fret).min(track.max_fret as usize).max(1);
     let h = ui.available_height().max(strings as f32 * 12.0);
     let w = ui.available_width();
-    let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::click());
+    let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::click_and_drag());
     let r = resp.rect;
     let board_fill = if t.dark { Color32::from_rgb(0x22, 0x23, 0x28) } else { Color32::from_rgb(0xE6, 0xE4, 0xE0) };
     let label_w = 28.0;
@@ -579,6 +602,11 @@ pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8
     }
     // lit on top: a ring around the bright dot so it stands out from the dimmed ones
     let lit_color = if marks.playing { t.play } else { t.accent };
+    for &(s, f) in marks.mapped {
+        if on_board(s, f) && !marks.lit.contains(&(s, f)) && marks.armed != Some((s, f)) {
+            painter.circle_stroke(center(s, f), 7.0, Stroke::new(1.5, t.accent.gamma_multiply(0.75)));
+        }
+    }
     for &(s, f) in marks.lit {
         if on_board(s, f) {
             let c = center(s, f);
@@ -587,12 +615,27 @@ pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8
             painter.text(c, Align2::CENTER_CENTER, f.to_string(), FontId::proportional(9.5), Color32::WHITE);
         }
     }
+    if let Some((s, f)) = marks.armed
+        && on_board(s, f)
+    {
+        let c = center(s, f);
+        painter.circle_filled(c, 8.5, t.accent);
+        painter.circle_stroke(c, 12.0, Stroke::new(2.0, t.accent));
+        painter.text(c, Align2::CENTER_CENTER, f.to_string(), FontId::proportional(9.5), Color32::WHITE);
+    }
+    let fret_at = |p: egui::Pos2| {
+        let s = (0..strings).min_by(|a, b| (sy(*a) - p.y).abs().total_cmp(&(sy(*b) - p.y).abs())).unwrap_or(0);
+        let f = if p.x < nut_x { 0 } else { (((p.x - nut_x) / fw).floor() as usize + 1).min(frets) };
+        (s as u8 + 1, f as u8)
+    };
+    if let Some((string, fret)) = drag_value(ui, resp.id, &resp, resp.interact_pointer_pos().map(fret_at)) {
+        out.push(PanelAction::AuditionFret { string, fret });
+    }
     if let Some(p) = resp.interact_pointer_pos()
         && resp.clicked()
     {
-        let s = (0..strings).min_by(|a, b| (sy(*a) - p.y).abs().total_cmp(&(sy(*b) - p.y).abs())).unwrap_or(0);
-        let f = if p.x < nut_x { 0 } else { (((p.x - nut_x) / fw).floor() as usize + 1).min(frets) };
-        out.push(PanelAction::Fret { string: s as u8 + 1, fret: f as u8 });
+        let (string, fret) = fret_at(p);
+        out.push(PanelAction::Fret { string, fret });
     }
 }
 
@@ -603,6 +646,10 @@ pub struct KeyMarks<'a> {
     /// Lit on top: the caret's beat when stopped, the sounding notes when playing.
     pub lit: &'a [i32],
     pub playing: bool,
+    /// Keys already bound to a controller note.
+    pub mapped: &'a [i32],
+    /// The key waiting for the next controller note. The window follows it.
+    pub armed: Option<i32>,
 }
 
 /// Real piano proportions: a white key is about 5.5 times as long as it is
@@ -626,22 +673,30 @@ fn black_offset(pitch: i32) -> f32 {
 /// Piano keyboard at real proportions: the key size follows the panel's
 /// height, and a wider window shows more keys (the whole 88 when they fit),
 /// centred on `track_range` or on `focus` (the bar's notes). The bar's notes
-/// are tinted, the lit ones in full colour; click a key to enter that note.
+/// are tinted, the lit ones in full colour. A click enters that note.
+/// Dragging sounds each key the pointer crosses. Lit notes stay on screen.
 pub fn keyboard(ui: &mut Ui, track_range: (i32, i32), marks: &KeyMarks, out: &mut Vec<PanelAction>) {
     use crate::instrument_view::{is_black, visible_range};
     let t = Tokens::of(ui);
     let w = ui.available_width();
     let h = ui.available_height().max(40.0);
-    let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::click());
+    let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::click_and_drag());
     let r = resp.rect;
     let ww = (r.height() / WHITE_ASPECT).clamp(10.0, 32.0);
-    let focus = marks
-        .measure
-        .iter()
-        .map(|(p, _)| *p)
-        .chain(marks.lit.iter().copied())
-        .fold(None, |acc: Option<(i32, i32)>, p| Some(acc.map_or((p, p), |(a, b)| (a.min(p), b.max(p)))));
-    let (lo, hi) = visible_range((r.width() / ww).floor() as usize, track_range, focus);
+    let span = |notes: &[i32]| {
+        notes.iter().copied().fold(None, |acc: Option<(i32, i32)>, p| Some(acc.map_or((p, p), |(a, b)| (a.min(p), b.max(p)))))
+    };
+    let lit_focus = span(marks.lit);
+    let note_focus = span(&marks.measure.iter().map(|(p, _)| *p).chain(marks.lit.iter().copied()).collect::<Vec<_>>());
+    // The notes being entered win over the whole part, so a MIDI key shows up.
+    let focus = marks.armed.map(|p| (p, p)).or(lit_focus).or(note_focus);
+    let whites_fit = (r.width() / ww).floor() as usize;
+    let mut range = track_range;
+    if let Some((a, b)) = lit_focus {
+        range.0 = range.0.min(a);
+        range.1 = range.1.max(b);
+    }
+    let (lo, hi) = visible_range(whites_fit, range, focus);
     let whites: Vec<i32> = (lo..=hi).filter(|&p| !is_black(p)).collect();
     let x0 = r.min.x + (r.width() - whites.len() as f32 * ww) / 2.0;
     let bw = ww * BLACK_WIDTH;
@@ -667,7 +722,9 @@ pub fn keyboard(ui: &mut Ui, track_range: (i32, i32), marks: &KeyMarks, out: &mu
     let draw_key = |p: i32| {
         let Some(k) = key_rect(p) else { return };
         let black = is_black(p);
-        let lit = marks.lit.contains(&p);
+        let armed = marks.armed == Some(p);
+        let lit = marks.lit.contains(&p) || armed;
+        let mapped = marks.mapped.contains(&p);
         let count = count_of(p);
         let base = if black { black_fill } else { white_fill };
         let fill = if lit {
@@ -675,12 +732,19 @@ pub fn keyboard(ui: &mut Ui, track_range: (i32, i32), marks: &KeyMarks, out: &mu
         } else if count.is_some() {
             // the bar's notes, dimmed
             base.lerp_to_gamma(lit_color, if black { 0.45 } else { 0.28 })
+        } else if mapped {
+            base.lerp_to_gamma(lit_color, if black { 0.4 } else { 0.22 })
         } else {
             base
         };
         let rounding = egui::CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 };
         painter.rect_filled(k, rounding, fill);
-        painter.rect_stroke(k, rounding, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            k,
+            rounding,
+            Stroke::new(if armed { 2.0 } else { 1.0 }, if armed { t.accent } else { border }),
+            egui::StrokeKind::Inside,
+        );
         let text_on = |fill: Color32| {
             if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 380 { Color32::from_gray(40) } else { Color32::WHITE }
         };
@@ -721,18 +785,42 @@ pub fn keyboard(ui: &mut Ui, track_range: (i32, i32), marks: &KeyMarks, out: &mu
         draw_key(p);
     }
 
-    if let Some(pos) = resp.interact_pointer_pos()
-        && resp.clicked()
-    {
+    let key_at = |pos: egui::Pos2| {
         // black keys sit on top, so test them first
-        let hit = (lo..=hi)
+        (lo..=hi)
             .filter(|&p| is_black(p))
             .find(|&p| key_rect(p).is_some_and(|k| k.contains(pos)))
-            .or_else(|| whites.iter().copied().find(|&p| key_rect(p).is_some_and(|k| k.contains(pos))));
-        if let Some(p) = hit {
-            out.push(PanelAction::Key(p));
-        }
+            .or_else(|| whites.iter().copied().find(|&p| key_rect(p).is_some_and(|k| k.contains(pos))))
+    };
+    if let Some(p) = drag_value(ui, resp.id, &resp, resp.interact_pointer_pos().and_then(key_at)) {
+        out.push(PanelAction::AuditionKey(p));
     }
+    if let Some(pos) = resp.interact_pointer_pos()
+        && resp.clicked()
+        && let Some(p) = key_at(pos)
+    {
+        out.push(PanelAction::Key(p));
+    }
+}
+
+/// A value the pointer dragged onto, once per change. A click (no drag)
+/// returns nothing; the caller enters the note from `clicked` instead.
+fn drag_value<T: Copy + PartialEq + Send + Sync + 'static>(ui: &Ui, id: egui::Id, resp: &egui::Response, hit: Option<T>) -> Option<T> {
+    let down = ui.input(|i| i.pointer.primary_down());
+    if !down {
+        ui.data_mut(|d| d.remove::<T>(id));
+        return None;
+    }
+    if !resp.dragged() {
+        return None;
+    }
+    let hit = hit?;
+    let prev = ui.data(|d| d.get_temp::<T>(id));
+    if prev == Some(hit) {
+        return None;
+    }
+    ui.data_mut(|d| d.insert_temp(id, hit));
+    Some(hit)
 }
 
 /// Neck / Keys switch at the left edge of the instrument panel.
@@ -799,4 +887,82 @@ fn track_menu(resp: &egui::Response, song: &Song, track: &Track, ti: usize, hidd
             ui.close();
         }
     });
+}
+
+/// Drum pads, in the space the fretboard takes on a pitched track.
+/// `present` is every kit piece in the current measure (drawn as the
+/// in-bar hint); `lit` is what the caret beat holds, or what is sounding.
+/// `armed` is the pad waiting for a controller key. `mapped` pads already
+/// have one.
+pub fn drum_pads(ui: &mut Ui, present: &[u8], lit: &[u8], armed: Option<u8>, mapped: &[u8], out: &mut Vec<PanelAction>) {
+    let glide_id = ui.scope_id().with("drum-glide");
+    let moved = ui.data(|d| d.get_temp::<bool>(glide_id.with("moved"))).unwrap_or(false);
+    let mut rects: Vec<(u8, Rect)> = Vec::new();
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    let mut press_on_pad = false;
+    ui.horizontal_top(|ui| {
+        for (title, group) in [
+            ("Feet", drums::Group::Feet),
+            ("Drums", drums::Group::Drums),
+            ("Hi-hat", drums::Group::HiHat),
+            ("Cymbals", drums::Group::Cymbals),
+            ("Percussion", drums::Group::Percussion),
+        ] {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).small().weak());
+                ui.set_max_width(220.0);
+                ui.horizontal_wrapped(|ui| {
+                    for piece in drums::KIT.iter().filter(|p| p.group == group) {
+                        let on = lit.contains(&piece.key) || armed == Some(piece.key);
+                        let is_mapped = mapped.contains(&piece.key);
+                        let in_bar = present.contains(&piece.key);
+                        let name = if is_mapped && !on { format!("{} ·", piece.short) } else { piece.short.to_string() };
+                        let tip = match piece.shortcut {
+                            Some(c) if in_bar => format!("{} ({c}) · in this bar", piece.short),
+                            Some(c) => format!("{} ({c})", piece.short),
+                            None if in_bar => format!("{} · in this bar", piece.short),
+                            None => piece.short.to_string(),
+                        };
+                        let resp = widgets::chip(ui, &name, None, on, true, &tip);
+                        rects.push((piece.key, resp.rect));
+                        if pressed && resp.hovered() {
+                            press_on_pad = true;
+                        }
+                        // A drag sounds each pad. A click still toggles.
+                        if resp.clicked() && !moved {
+                            out.push(PanelAction::Drum(piece.key));
+                        }
+                    }
+                });
+            });
+        }
+    });
+    let down = ui.input(|i| i.pointer.primary_down());
+    let from_pad = press_on_pad || ui.data(|d| d.get_temp::<bool>(glide_id).unwrap_or(false));
+    if !down {
+        ui.data_mut(|d| {
+            d.remove::<bool>(glide_id);
+            d.remove::<bool>(glide_id.with("moved"));
+            d.remove::<u8>(glide_id.with("last"));
+        });
+        return;
+    }
+    if press_on_pad {
+        ui.data_mut(|d| d.insert_temp(glide_id, true));
+    }
+    let dragging = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).is_some_and(|(a, b)| a.distance(b) > 6.0));
+    if from_pad
+        && dragging
+        && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        && let Some(key) = rects.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k)
+    {
+        let prev = ui.data(|d| d.get_temp::<u8>(glide_id.with("last")));
+        if prev != Some(key) {
+            ui.data_mut(|d| {
+                d.insert_temp(glide_id.with("last"), key);
+                d.insert_temp(glide_id.with("moved"), true);
+            });
+            out.push(PanelAction::AuditionDrum(key));
+        }
+    }
 }

@@ -2,6 +2,7 @@
 
 use crate::document::Document;
 use std::time::{Duration as StdDuration, Instant};
+use tg_model::drums;
 use tg_model::*;
 
 /// Where edits apply.
@@ -222,6 +223,9 @@ pub struct Editor {
     pub duration: Duration,
     pub selection: Option<Selection>,
     pub clipboard: Option<Clip>,
+    /// String of the notehead last clicked. Arrows move that note.
+    /// `None` moves every note of the beat (or the selection, when there is one).
+    pub note_focus: Option<u8>,
 }
 
 impl Default for Editor {
@@ -232,6 +236,7 @@ impl Default for Editor {
             duration: Duration::new(NoteValue::Quarter),
             selection: None,
             clipboard: None,
+            note_focus: None,
         }
     }
 }
@@ -241,6 +246,24 @@ pub struct Entered {
     pub track: usize,
     pub string: u8,
     pub fret: u8,
+}
+
+/// The note a pitch move landed on: the one that was on `watch`, else the first that moved.
+fn landed_note(
+    track: usize,
+    moves: &[tg_model::PitchPlacement],
+    landed: &[Option<(u8, u8)>],
+    beat: BeatRef,
+    voice: usize,
+    watch: u8,
+) -> Option<Entered> {
+    let pick = |i: usize| landed.get(i).copied().flatten().map(|(string, fret)| Entered { track, string, fret });
+    moves
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.at == beat && m.voice == voice && m.string == watch)
+        .and_then(|(i, _)| pick(i))
+        .or_else(|| landed.iter().enumerate().find_map(|(i, l)| l.as_ref().and_then(|_| pick(i))))
 }
 
 impl Editor {
@@ -280,6 +303,7 @@ impl Editor {
         self.caret.clamp(song);
         self.fret_input.reset();
         self.sync_duration(song);
+        self.note_focus = None;
     }
 
     fn step_beat(&mut self, song: &Song, delta: i32) {
@@ -301,6 +325,7 @@ impl Editor {
         }
         self.fret_input.reset();
         self.sync_duration(song);
+        self.note_focus = None;
     }
 
     /// Right arrow at the very end of the song appends a measure (TuxGuitar behaviour).
@@ -316,12 +341,62 @@ impl Editor {
         c.beat = 0;
         self.fret_input.reset();
         self.sync_duration(song);
+        self.note_focus = None;
     }
 
     pub fn move_string(&mut self, song: &Song, delta: i32) {
         let strings = song.tracks[self.caret.track].strings.len() as i32;
         self.caret.string = (self.caret.string as i32 + delta).clamp(1, strings.max(1)) as u8;
         self.fret_input.reset();
+        self.note_focus = None;
+    }
+
+    /// Up or down by staff steps. A selection moves together. Otherwise the
+    /// clicked notehead moves, or every note of the beat when none was singled out.
+    pub fn transpose(&mut self, doc: &mut Document, steps: i32) -> Option<Entered> {
+        if steps == 0 {
+            return None;
+        }
+        let song = doc.song.clone();
+        if self.span(&song).is_none()
+            && let Some(string) = self.note_focus
+            && crate::pitch::hold_one(&song, self.caret.beat_ref(), self.caret.voice, string).is_none()
+        {
+            self.note_focus = None;
+        }
+        let held = crate::pitch::active_targets(&song, self.caret.beat_ref(), self.caret.voice, self.note_focus, self.span(&song));
+        if held.is_empty() {
+            return None;
+        }
+        let moves = crate::pitch::arrow_moves(&held, steps);
+        if moves.is_empty() {
+            return None;
+        }
+        let track = self.caret.track;
+        let focus = self.note_focus;
+        let watch = focus.unwrap_or(self.caret.string);
+        let beat = self.caret.beat_ref();
+        let voice = self.caret.voice;
+        let mut landed = Vec::new();
+        let ok = doc.edit_track("Move notes", track, |s| {
+            landed = s.place_pitches(&moves);
+            landed.iter().any(|p| p.is_some())
+        });
+        if !ok {
+            return None;
+        }
+        let entered = landed_note(track, &moves, &landed, beat, voice, watch);
+        if self.selection.is_none()
+            && let Some(e) = &entered
+            && moves.iter().any(|m| m.at == beat && m.voice == voice && m.string == watch)
+        {
+            self.caret.string = e.string;
+            if focus.is_some() {
+                self.note_focus = Some(e.string);
+            }
+        }
+        self.caret.clamp(&doc.song);
+        entered
     }
 
     // ---- selection ----
@@ -499,6 +574,53 @@ impl Editor {
         let occupied: Vec<u8> = notes.iter().map(|n| n.string).collect();
         let (string, fret) = track.position_for_pitch(pitch, c.string, &occupied)?;
         self.set_fret(doc, string, fret)
+    }
+
+    /// Click on an empty staff: a new note at that line or space.
+    pub fn enter_staff_step(&mut self, doc: &mut Document, step: i32) -> Option<Entered> {
+        let c = self.caret;
+        if doc.song.track_is_percussion(c.track) {
+            return None;
+        }
+        let pitch = crate::pitch::sounding_at(&doc.song, c.track, c.measure, step)?;
+        self.enter_pitch(doc, pitch)
+    }
+
+    /// Enter a drum. The GM key is stored as the fret. A key already in the
+    /// beat is only previewed; the caret does not move on. Nothing happens
+    /// on a pitched track, or when every string of the beat is taken.
+    pub fn enter_drum(&mut self, doc: &mut Document, key: u8) -> Option<Entered> {
+        let c = self.caret;
+        if !doc.song.track_is_percussion(c.track) {
+            return None;
+        }
+        let strings = doc.song.tracks.get(c.track)?.strings.len() as u8;
+        let notes: Vec<Note> = doc.song.beat(c.beat_ref()).map(|b| b.voices[c.voice].notes.clone()).unwrap_or_default();
+        if let Some(n) = notes.iter().find(|n| n.fret == key) {
+            return Some(Entered { track: c.track, string: n.string, fret: n.fret });
+        }
+        let occupied: Vec<u8> = notes.iter().map(|n| n.string).collect();
+        let string = drums::free_string(key, strings, &occupied)?;
+        self.caret.string = string;
+        self.enter(doc, string, key)
+    }
+
+    /// Pads and shortcut keys toggle: a piece already in the beat is removed.
+    /// MIDI note-on uses [`Editor::enter_drum`] instead, so a pad held down
+    /// does not immediately erase the note it just added.
+    pub fn toggle_drum(&mut self, doc: &mut Document, key: u8) -> Option<Entered> {
+        let c = self.caret;
+        if !doc.song.track_is_percussion(c.track) {
+            return None;
+        }
+        if let Some(string) =
+            doc.song.beat(c.beat_ref()).and_then(|b| b.voices[c.voice].notes.iter().find(|n| n.fret == key).map(|n| n.string))
+        {
+            doc.edit_track("Remove drum", c.track, |s| s.remove_note(c.beat_ref(), c.voice, string).is_some());
+            self.caret.clamp(&doc.song);
+            return None;
+        }
+        self.enter_drum(doc, key)
     }
 
     /// Put a note at the caret. Entering into a rest first gives the beat
@@ -695,5 +817,21 @@ mod tests {
         assert!(ed.span(&doc.song).is_none());
         ed.delete_note(&mut doc); // no selection: only the caret's beat/note
         assert_eq!(doc.song.measure_count(), 3);
+    }
+
+    #[test]
+    fn drum_pad_toggles_and_a_second_hit_only_previews() {
+        let mut song = Song::empty();
+        song.channels.push(Channel::percussion(1));
+        song.tracks.push(Track::new("Drums", 1, &tg_model::tuning::DRUMS));
+        song.push_measure();
+        let mut doc = Document::new(song, None);
+        let mut ed = Editor::default();
+        assert_eq!(ed.toggle_drum(&mut doc, 36).unwrap().fret, 36);
+        assert!(ed.toggle_drum(&mut doc, 36).is_none(), "the pad removes the kick");
+        assert!(ed.enter_drum(&mut doc, 38).is_some());
+        assert!(ed.enter_drum(&mut doc, 38).is_some(), "MIDI-style entry does not toggle off");
+        let snares = doc.song.tracks[0].measures[0].beats.iter().flat_map(|b| b.notes()).filter(|n| n.fret == 38).count();
+        assert_eq!(snares, 1);
     }
 }

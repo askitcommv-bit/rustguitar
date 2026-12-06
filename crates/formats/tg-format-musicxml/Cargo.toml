@@ -1,15 +1,16 @@
 [package]
 name = "tg-format-musicxml"
-description = "MusicXML 4.0 (.musicxml) exporter: notation and tablature staves"
+description = "MusicXML 4.0 reader and writer: .musicxml and compressed .mxl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 tg-model.workspace = true
+thiserror.workspace = true
+quick-xml = "0.42"
+# Same zip configuration as the Guitar Pro reader, so the two share one copy.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
-# Test-only: open the sample files and parse the output back. Not linked
-# into the app, so they cost nothing in the shipped exe.
 [dev-dependencies]
 tg-io.workspace = true
-quick-xml = "0.42"

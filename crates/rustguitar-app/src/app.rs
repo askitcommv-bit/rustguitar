@@ -8,6 +8,7 @@ mod chords;
 mod chrome;
 mod font_tip;
 mod lyrics;
+mod mapping;
 mod menus;
 mod practice;
 mod print;
@@ -21,6 +22,8 @@ use crate::dialogs::{self, Dialog, DialogResult};
 use crate::document::Document;
 use crate::editor::{Editor, Toggle};
 use crate::instrument_view::ViewKind;
+use crate::midi_in;
+use crate::midi_map::{LayoutItem, LayoutKind};
 use crate::notifications::Notifications;
 use crate::panels::{self, PanelAction};
 use crate::playback::Playback;
@@ -31,8 +34,57 @@ use crate::soundfont_window::{self, SoundFontWindow};
 use crate::ui_kit::{self, Tokens};
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
 use std::path::{Path, PathBuf};
+use tg_model::drums;
 use tg_model::*;
 use tg_player::Status;
+
+/// Notes the next Up/Down or staff drag will move.
+fn moving_notes(song: &Song, editor: &crate::editor::Editor) -> Vec<tg_render::MovingNote> {
+    let held = crate::pitch::active_targets(song, editor.caret.beat_ref(), editor.caret.voice, editor.note_focus, editor.span(song));
+    held.into_iter()
+        .map(|h| tg_render::MovingNote {
+            track: h.at.track,
+            measure: h.at.measure,
+            beat: h.at.beat,
+            voice: h.voice,
+            string: h.string,
+        })
+        .collect()
+}
+
+/// Where a staff drag started.
+struct Grabbed {
+    track: usize,
+    measure: usize,
+    beat: usize,
+    voice: usize,
+    string: Option<u8>,
+    step: i32,
+    selection: bool,
+}
+
+/// Notes being dragged on the staff. The song is tweaked on each move and
+/// folded into one undo step when the pointer is released.
+struct PitchDrag {
+    before: Song,
+    dirty: bool,
+    held: Vec<crate::pitch::Held>,
+    snaps: Vec<crate::pitch::VoiceSnap>,
+    origin: i32,
+    /// The grabbed note follows the pointer. A chord or a selection moves
+    /// by the distance from `origin`.
+    follow: bool,
+    track: usize,
+}
+
+/// The last MIDI note, drawn on the neck or keyboard even when it did not
+/// land in the beat (no string could play it) or the key was off screen.
+struct MidiHold {
+    track: usize,
+    fret: Option<(u8, u8)>,
+    pitch: Option<i32>,
+    drum: Option<u8>,
+}
 
 /// What to do after the user confirmed discarding unsaved changes.
 enum AfterDiscard {
@@ -80,6 +132,20 @@ pub struct App {
     tuner: tuner::TunerWindow,
     /// The chord editor (C), `app/chords.rs`.
     chord_editor: Option<chords::ChordEditor>,
+    /// MIDI keyboard / drum kit (`midi_in.rs`). Note-on messages are drained
+    /// once a frame.
+    midi_in: midi_in::MidiIn,
+    /// The layout currently being mapped. The instrument panel shows it.
+    mapping: Option<LayoutKind>,
+    /// The item the highlight is on.
+    armed: Option<LayoutItem>,
+    /// The highlight was chosen by a click, so the next note replaces it.
+    /// Otherwise a note that is already mapped plays.
+    arm_from_click: bool,
+    /// Last note from the MIDI controller, lit on the instrument panel.
+    midi_hold: Option<MidiHold>,
+    /// Notes being dragged on the staff. Tweaked live, one undo on release.
+    pitch_drag: Option<PitchDrag>,
     /// File > Print: preview, PDF export and printing.
     print: crate::print_window::PrintWindow,
     /// A print job running in the background, reporting pages printed.
@@ -121,6 +187,17 @@ impl App {
         playback.open_output(settings.soundfont.clone(), settings.midi_port.clone());
         playback.player.set_master_volume(settings.master_volume);
 
+        if settings.layout_maps.drums.is_empty() {
+            settings.layout_maps.drums = std::mem::take(&mut settings.drum_map);
+        }
+
+        let mut midi_in = midi_in::MidiIn::new();
+        if let Some(name) = settings.midi_input.clone()
+            && let Err(e) = midi_in.open(Some(&name))
+        {
+            log::warn!("MIDI input '{name}': {e}");
+        }
+
         let mut app = App {
             doc: Document::new(Song::new_default(), None),
             editor: Editor::default(),
@@ -152,6 +229,12 @@ impl App {
             print: Default::default(),
             printing: None,
             chord_editor: None,
+            midi_in,
+            mapping: None,
+            armed: None,
+            arm_from_click: false,
+            midi_hold: None,
+            pitch_drag: None,
             tuner: Default::default(),
             audio_export: Default::default(),
             audio: Default::default(),
@@ -419,6 +502,257 @@ impl App {
         }
     }
 
+    /// Start moving the notes under the pointer. A selection that covers
+    /// more than this beat moves as a whole; otherwise one notehead, or
+    /// every note of the beat.
+    fn begin_pitch_drag(&mut self, g: Grabbed) {
+        if self.pitch_drag.is_some() {
+            self.finish_pitch(None);
+        }
+        let song = self.doc.song.clone();
+        let at = BeatRef { track: g.track, measure: g.measure, beat: g.beat };
+        let held = if g.selection {
+            match self.editor.span(&song) {
+                Some(span) => crate::pitch::hold_span(&song, g.track, span),
+                None => return,
+            }
+        } else if let Some(string) = g.string {
+            crate::pitch::hold_one(&song, at, g.voice, string).into_iter().collect()
+        } else {
+            crate::pitch::hold_beat(&song, at, g.voice)
+        };
+        if held.is_empty() {
+            return;
+        }
+        let snaps = crate::pitch::snaps(&song, &held);
+        let before = (*song).clone();
+        let dirty = self.doc.dirty;
+        if !g.selection {
+            self.editor.goto(&song, g.track, g.measure, g.beat);
+            self.editor.caret.voice = g.voice.min(1);
+            if let Some(s) = g.string {
+                self.editor.caret.string = s;
+                self.editor.note_focus = Some(s);
+            }
+        }
+        self.pitch_drag = Some(PitchDrag {
+            before,
+            dirty,
+            held,
+            snaps,
+            origin: g.step,
+            follow: g.string.is_some() && !g.selection,
+            track: g.track,
+        });
+    }
+
+    fn nudge_pitch(&mut self, step: i32) {
+        let Some(drag) = self.pitch_drag.as_ref() else { return };
+        let snaps = drag.snaps.clone();
+        let moves = crate::pitch::placements(&drag.held, drag.origin, step, drag.follow);
+        let follow = drag.follow;
+        let track = drag.track;
+        let dirty = drag.dirty;
+        let mut landed = Vec::new();
+        self.doc.tweak(|song| {
+            crate::pitch::restore(song, &snaps);
+            landed = song.place_pitches(&moves);
+        });
+        let unchanged = self.pitch_drag.as_ref().is_some_and(|d| *self.doc.song == d.before);
+        if unchanged {
+            self.doc.dirty = dirty;
+        }
+        let Some((string, fret)) = landed.into_iter().flatten().next() else {
+            // Back where the drag started, or the note could not move: the
+            // caret stays on the string the note still occupies.
+            if follow
+                && self.editor.selection.is_none()
+                && let Some(string) = self.pitch_drag.as_ref().and_then(|d| d.held.first()).map(|h| h.string)
+            {
+                self.editor.note_focus = Some(string);
+                self.editor.caret.string = string;
+            }
+            return;
+        };
+        if follow && self.editor.selection.is_none() {
+            self.editor.note_focus = Some(string);
+            self.editor.caret.string = string;
+        }
+        self.preview(Some(crate::editor::Entered { track, string, fret }));
+    }
+
+    fn finish_pitch(&mut self, step: Option<i32>) {
+        if self.pitch_drag.is_none() {
+            return;
+        }
+        if let Some(step) = step {
+            self.nudge_pitch(step);
+        }
+        let Some(drag) = self.pitch_drag.take() else { return };
+        if *self.doc.song == drag.before {
+            self.doc.dirty = drag.dirty;
+            return;
+        }
+        self.doc.record_since("Move notes", drag.before);
+    }
+
+    /// Drain MIDI note-ons. Dropped while a dialog has the keyboard, so a
+    /// kit doesn't type into a text field. While a layout is being mapped
+    /// the note is stored on the highlighted item. Otherwise a layout plays
+    /// only its mapped keys, and As played enters the note as it arrived.
+    fn poll_midi(&mut self, ctx: &egui::Context) {
+        self.midi_in.set_wake(ctx);
+        let notes = self.midi_in.poll();
+        if notes.is_empty() {
+            return;
+        }
+        if self.dialog.is_some()
+            || self.confirm.is_some()
+            || self.notes.has_modal()
+            || self.services.is_modal_open()
+            || self.soundfonts.is_open()
+            || ctx.egui_wants_keyboard_input()
+        {
+            return;
+        }
+        for note in notes {
+            self.midi_note_on(note);
+        }
+    }
+
+    fn midi_note_on(&mut self, note: u8) {
+        if let Some(kind) = self.mapping {
+            match self.settings.layout_maps.interpret(kind, note, self.armed, self.arm_from_click) {
+                Some(crate::midi_map::MapAction::Learn(item)) => {
+                    self.settings.layout_maps.assign(note, item);
+                    self.arm_from_click = false;
+                    self.armed = self.settings.layout_maps.next_unmapped(kind, Some(item));
+                    self.preview_mapped(item);
+                }
+                Some(crate::midi_map::MapAction::Play(item)) => self.play_layout(item),
+                None => {}
+            }
+            return;
+        }
+        if let Some(kind) = self.settings.input_layout {
+            if let Some(item) = self.settings.layout_maps.get(kind, note) {
+                self.play_layout(item);
+            }
+            return;
+        }
+        let track = self.editor.caret.track;
+        if self.doc.song.track_is_percussion(track) {
+            let e = self.editor.enter_drum(&mut self.doc, note);
+            self.remember_midi(e.as_ref(), None, Some(note));
+            self.preview(e);
+        } else {
+            let e = self.editor.enter_pitch(&mut self.doc, note as i32);
+            self.remember_midi(e.as_ref(), Some(note as i32), None);
+            self.preview(e);
+        }
+    }
+
+    /// Remember a controller note so the neck, keyboard or pads light it.
+    fn remember_midi(&mut self, entered: Option<&crate::editor::Entered>, pitch: Option<i32>, drum: Option<u8>) {
+        let track = entered.map(|e| e.track).unwrap_or(self.editor.caret.track);
+        let fret = entered.map(|e| (e.string, e.fret));
+        self.midi_hold = Some(MidiHold { track, fret, pitch, drum });
+    }
+
+    /// Enter a mapped item. A drum layout writes on a drum track, and a
+    /// keyboard or guitar layout writes on a pitched one, moving the caret
+    /// there when the current track is the other kind.
+    fn play_layout(&mut self, item: LayoutItem) {
+        let drums = matches!(item, LayoutItem::Drum(_));
+        let Some(track) = self.track_for(drums) else { return };
+        if track != self.editor.caret.track {
+            let c = self.editor.caret;
+            self.editor.goto(&self.doc.song, track, c.measure, c.beat);
+        }
+        let entered = match item {
+            LayoutItem::Pitch(pitch) => self.editor.enter_pitch(&mut self.doc, pitch as i32),
+            LayoutItem::Fret { string, fret } => self.enter_guitar_fret(string, fret),
+            LayoutItem::Drum(key) => self.editor.enter_drum(&mut self.doc, key),
+        };
+        let pitch = match item {
+            LayoutItem::Pitch(p) => Some(p as i32),
+            LayoutItem::Fret { string, fret } => self
+                .doc
+                .song
+                .tracks
+                .get(self.editor.caret.track)
+                .and_then(|t| t.string_value(string).map(|open| open as i32 + fret as i32 + t.offset as i32)),
+            LayoutItem::Drum(_) => None,
+        };
+        let drum = match item {
+            LayoutItem::Drum(key) => Some(key),
+            _ => None,
+        };
+        self.remember_midi(entered.as_ref(), pitch, drum);
+        self.preview(entered);
+    }
+
+    /// The current track when it can hold `drums`, otherwise the first that can.
+    fn track_for(&self, drums: bool) -> Option<usize> {
+        let song = &self.doc.song;
+        let current = self.editor.caret.track;
+        if song.track_is_percussion(current) == drums {
+            Some(current)
+        } else {
+            (0..song.tracks.len()).find(|&i| song.track_is_percussion(i) == drums)
+        }
+    }
+
+    /// A guitar-layout position: that string and fret on a fretted track,
+    /// or the same place on a standard guitar played as a pitch.
+    fn enter_guitar_fret(&mut self, string: u8, fret: u8) -> Option<crate::editor::Entered> {
+        let track_i = self.editor.caret.track;
+        if self.doc.song.track_is_percussion(track_i) {
+            return None;
+        }
+        let fretted = {
+            let track = self.doc.song.tracks.get(track_i)?;
+            self.doc.song.channel(track.channel_id).is_some_and(|c| tg_model::gm::is_fretted(c.program))
+                && (string as usize) <= track.strings.len()
+                && fret <= track.max_fret
+        };
+        if fretted {
+            self.editor.set_fret(&mut self.doc, string, fret)
+        } else {
+            let open = *tg_model::tuning::GUITAR_STANDARD.get(usize::from(string).checked_sub(1)?)?;
+            self.editor.enter_pitch(&mut self.doc, open as i32 + fret as i32)
+        }
+    }
+
+    /// Hear a mapped item without writing it. Mapping is not note entry.
+    fn preview_mapped(&mut self, item: LayoutItem) {
+        let hold = std::time::Duration::from_millis(450);
+        let track_i = self.editor.caret.track;
+        let percussion = self.doc.song.track_is_percussion(track_i);
+        match item {
+            LayoutItem::Pitch(pitch) if !percussion => {
+                self.playback.preview_keys(&self.doc.song, track_i, &[pitch as i32], hold);
+            }
+            LayoutItem::Fret { string, fret } if !percussion => {
+                let fretted = self.doc.song.tracks.get(track_i).is_some_and(|track| {
+                    let program = self.doc.song.channel(track.channel_id).map(|c| c.program);
+                    program.is_some_and(tg_model::gm::is_fretted) && (string as usize) <= track.strings.len()
+                });
+                if fretted {
+                    self.playback.preview(&self.doc.song, track_i, string, fret);
+                } else if let Some(&open) = usize::from(string).checked_sub(1).and_then(|i| tg_model::tuning::GUITAR_STANDARD.get(i)) {
+                    self.playback.preview_keys(&self.doc.song, track_i, &[open as i32 + fret as i32], hold);
+                }
+            }
+            LayoutItem::Drum(key) => {
+                if let Some(t) = (0..self.doc.song.tracks.len()).find(|&i| self.doc.song.track_is_percussion(i)) {
+                    self.playback.preview(&self.doc.song, t, 1, key);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some()
             || self.confirm.is_some()
@@ -493,7 +827,9 @@ impl App {
                 egui::Event::Copy => self.copy(ctx, false),
                 egui::Event::Cut => self.copy(ctx, true),
                 egui::Event::Paste(_) | egui::Event::PasteImage(_) => self.paste(),
-                egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if !modifiers.command && (!modifiers.alt || matches!(key, Key::ArrowUp | Key::ArrowDown)) =>
+                {
                     self.key(key, modifiers);
                 }
                 egui::Event::Text(t) => {
@@ -528,6 +864,17 @@ impl App {
         };
         if let Some(d) = digit {
             let e = self.editor.type_digit(&mut self.doc, d);
+            self.preview(e);
+            return;
+        }
+        // On a drum track the kit letters enter drums. Shift+Y stays lyrics;
+        // A, G and L stay accent, ghost and tie (they are not kit keys).
+        if !m.shift
+            && self.doc.song.track_is_percussion(self.editor.caret.track)
+            && let Some(ch) = letter_key(key)
+            && let Some(drum) = drums::from_shortcut(ch)
+        {
+            let e = self.editor.toggle_drum(&mut self.doc, drum);
             self.preview(e);
             return;
         }
@@ -577,8 +924,16 @@ impl App {
                 }
             }
             Key::ArrowLeft => self.editor.move_beat(&song, -1),
-            Key::ArrowUp => self.editor.move_string(&song, -1),
-            Key::ArrowDown => self.editor.move_string(&song, 1),
+            Key::ArrowUp if m.alt => self.editor.move_string(&song, -1),
+            Key::ArrowDown if m.alt => self.editor.move_string(&song, 1),
+            Key::ArrowUp => {
+                let e = self.editor.transpose(&mut self.doc, 1);
+                self.preview(e);
+            }
+            Key::ArrowDown => {
+                let e = self.editor.transpose(&mut self.doc, -1);
+                self.preview(e);
+            }
             Key::Home => self.editor.goto(&song, self.editor.caret.track, 0, 0),
             Key::End => self.editor.goto(&song, self.editor.caret.track, song.headers.len().saturating_sub(1), 0),
             Key::PageDown => self.editor.move_measure(&song, 4),
@@ -612,12 +967,56 @@ impl App {
                 }
             }
             PanelAction::Fret { string, fret } => {
-                let e = self.editor.set_fret(&mut self.doc, string, fret);
-                self.preview(e);
+                if self.mapping == Some(LayoutKind::Guitar) {
+                    self.armed = Some(LayoutItem::Fret { string, fret });
+                    self.arm_from_click = true;
+                } else {
+                    let e = self.editor.set_fret(&mut self.doc, string, fret);
+                    self.preview(e);
+                }
             }
             PanelAction::Key(pitch) => {
-                let e = self.editor.enter_pitch(&mut self.doc, pitch);
-                self.preview(e);
+                if self.mapping == Some(LayoutKind::Keyboard)
+                    && let Ok(pitch) = u8::try_from(pitch)
+                {
+                    self.armed = Some(LayoutItem::Pitch(pitch));
+                    self.arm_from_click = true;
+                } else if self.mapping != Some(LayoutKind::Keyboard) {
+                    let e = self.editor.enter_pitch(&mut self.doc, pitch);
+                    self.preview(e);
+                }
+            }
+            PanelAction::Drum(key) => {
+                if self.mapping == Some(LayoutKind::Drums) {
+                    self.armed = Some(LayoutItem::Drum(key));
+                    self.arm_from_click = true;
+                } else {
+                    let e = self.editor.toggle_drum(&mut self.doc, key);
+                    self.preview(e);
+                }
+            }
+            PanelAction::MappingDone => {
+                self.mapping = None;
+                self.armed = None;
+                self.arm_from_click = false;
+            }
+            PanelAction::MappingClear => self.clear_input_layout(),
+            PanelAction::AuditionFret { string, fret } => {
+                let t = self.editor.caret.track;
+                if !self.doc.song.track_is_percussion(t) {
+                    self.playback.preview(&self.doc.song, t, string, fret);
+                }
+            }
+            PanelAction::AuditionKey(pitch) => {
+                let t = self.editor.caret.track;
+                if !self.doc.song.track_is_percussion(t) {
+                    self.playback.preview_keys(&self.doc.song, t, &[pitch], std::time::Duration::from_millis(700));
+                }
+            }
+            PanelAction::AuditionDrum(key) => {
+                if let Some(t) = self.track_for(true) {
+                    self.playback.preview(&self.doc.song, t, 1, key);
+                }
             }
             PanelAction::InstrumentView(kind) => {
                 let t = self.editor.caret.track;
@@ -1060,6 +1459,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t0 = std::time::Instant::now();
         let ctx = ui.ctx().clone();
+        self.poll_midi(&ctx);
         self.handle_keys(&ctx);
 
         let tk = Tokens::of(ui);
@@ -1088,45 +1488,98 @@ impl eframe::App for App {
             })
             .inner;
         self.score.measure_preview(&ctx, &song, self.doc.revision, hovered_measure, self.settings.dark);
-        if self.settings.show_fretboard && !song.track_is_percussion(self.editor.caret.track) {
-            let c = self.editor.caret;
-            let kind = self.view_choice.get(&song, c.track);
-            let panel_h = match kind {
-                ViewKind::Neck => song.tracks[c.track].strings.len() as f32 * 15.0 + 34.0,
-                ViewKind::Keys => 112.0,
-            };
-            egui::Panel::bottom("instrument").resizable(false).exact_size(panel_h).frame(bar(12, 8)).show(ui, |ui| {
-                let track = &song.tracks[c.track];
-                // the whole measure (the playing one, else the caret's) stays marked, dimmed;
-                // the caret's beat (stopped) or what sounds right now (playing) is lit
-                let measure = play.map(|p| p.0).unwrap_or(c.measure);
-                let in_measure = self.fret_measure.get(&song, self.doc.revision, c.track, measure).to_vec();
-                let lit: Vec<(u8, u8)> = if play.is_some() {
-                    let player = &self.playback.player;
-                    crate::fret_notes::sounding_positions(player.sequence(), &song, c.track, self.playback.transpose, player.position())
-                } else {
-                    song.beat(c.beat_ref())
-                        .map(|b| b.voices[c.voice].notes.iter().map(|n| (n.string, n.fret)).collect())
-                        .unwrap_or_default()
-                };
-                ui.horizontal_top(|ui| {
-                    panels::instrument_switch(ui, kind, &mut actions);
-                    ui.add_space(6.0);
-                    match kind {
-                        ViewKind::Neck => {
-                            let marks = panels::FretMarks { measure: &in_measure, lit: &lit, playing: play.is_some() };
-                            panels::fretboard(ui, track, &marks, c.string, &mut actions);
-                        }
-                        ViewKind::Keys => {
-                            let measure = crate::instrument_view::measure_pitches(track, &in_measure);
-                            let lit = crate::instrument_view::pitches(track, &lit);
-                            let track_range = self.key_range.get(&song, self.doc.revision, c.track);
-                            let marks = panels::KeyMarks { measure: &measure, lit: &lit, playing: play.is_some() };
-                            panels::keyboard(ui, track_range, &marks, &mut actions);
-                        }
-                    }
-                });
+        if self.mapping.is_some() {
+            let h = self.mapping_panel_height();
+            egui::Panel::bottom("instrument").resizable(false).exact_size(h).frame(bar(12, 8)).show(ui, |ui| {
+                self.mapping_panel(ui, &mut actions);
             });
+        } else if self.settings.show_fretboard {
+            let c = self.editor.caret;
+            if song.track_is_percussion(c.track) {
+                egui::Panel::bottom("instrument").resizable(false).exact_size(128.0).frame(bar(12, 8)).show(ui, |ui| {
+                    let measure = play.map(|p| p.0).unwrap_or(c.measure);
+                    let in_measure = self.fret_measure.get(&song, self.doc.revision, c.track, measure).to_vec();
+                    let lit_pairs: Vec<(u8, u8)> = if play.is_some() {
+                        let player = &self.playback.player;
+                        crate::fret_notes::sounding_positions(player.sequence(), &song, c.track, self.playback.transpose, player.position())
+                    } else {
+                        song.beat(c.beat_ref())
+                            .map(|b| b.voices[c.voice].notes.iter().map(|n| (n.string, n.fret)).collect())
+                            .unwrap_or_default()
+                    };
+                    let present: Vec<u8> = in_measure.iter().map(|((_, fret), _)| *fret).collect();
+                    let mut lit: Vec<u8> = lit_pairs.iter().map(|(_, f)| *f).collect();
+                    if let Some(h) = &self.midi_hold
+                        && h.track == c.track
+                        && let Some(d) = h.drum
+                        && !lit.contains(&d)
+                    {
+                        lit.push(d);
+                    }
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        panels::drum_pads(ui, &present, &lit, None, &[], &mut actions);
+                    });
+                });
+            } else {
+                let kind = self.view_choice.get(&song, c.track);
+                let panel_h = match kind {
+                    ViewKind::Neck => song.tracks[c.track].strings.len() as f32 * 15.0 + 34.0,
+                    ViewKind::Keys => 112.0,
+                };
+                egui::Panel::bottom("instrument").resizable(false).exact_size(panel_h).frame(bar(12, 8)).show(ui, |ui| {
+                    let track = &song.tracks[c.track];
+                    // the whole measure (the playing one, else the caret's) stays marked, dimmed;
+                    // the caret's beat (stopped) or what sounds right now (playing) is lit
+                    let measure = play.map(|p| p.0).unwrap_or(c.measure);
+                    let in_measure = self.fret_measure.get(&song, self.doc.revision, c.track, measure).to_vec();
+                    let mut lit: Vec<(u8, u8)> = if play.is_some() {
+                        let player = &self.playback.player;
+                        crate::fret_notes::sounding_positions(player.sequence(), &song, c.track, self.playback.transpose, player.position())
+                    } else {
+                        song.beat(c.beat_ref())
+                            .map(|b| b.voices[c.voice].notes.iter().map(|n| (n.string, n.fret)).collect())
+                            .unwrap_or_default()
+                    };
+                    if let Some(h) = &self.midi_hold
+                        && h.track == c.track
+                        && let Some(pos) = h.fret
+                        && !lit.contains(&pos)
+                    {
+                        lit.push(pos);
+                    }
+                    ui.horizontal_top(|ui| {
+                        panels::instrument_switch(ui, kind, &mut actions);
+                        ui.add_space(6.0);
+                        match kind {
+                            ViewKind::Neck => {
+                                let marks = panels::FretMarks {
+                                    measure: &in_measure,
+                                    lit: &lit,
+                                    playing: play.is_some(),
+                                    mapped: &[],
+                                    armed: None,
+                                };
+                                panels::fretboard(ui, track, &marks, c.string, &mut actions);
+                            }
+                            ViewKind::Keys => {
+                                let measure = crate::instrument_view::measure_pitches(track, &in_measure);
+                                let mut lit = crate::instrument_view::pitches(track, &lit);
+                                if let Some(h) = &self.midi_hold
+                                    && h.track == c.track
+                                    && let Some(p) = h.pitch
+                                    && !lit.contains(&p)
+                                {
+                                    lit.push(p);
+                                }
+                                let track_range = self.key_range.get(&song, self.doc.revision, c.track);
+                                let marks =
+                                    panels::KeyMarks { measure: &measure, lit: &lit, playing: play.is_some(), mapped: &[], armed: None };
+                                panels::keyboard(ui, track_range, &marks, &mut actions);
+                            }
+                        }
+                    });
+                });
+            }
         }
         if self.settings.show_inspector {
             egui::Panel::left("inspector").resizable(false).exact_size(224.0).frame(bar(12, 10)).show(ui, |ui| {
@@ -1134,6 +1587,7 @@ impl eframe::App for App {
             });
         }
 
+        let moving = moving_notes(&song, &self.editor);
         let score_rect = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
@@ -1146,23 +1600,56 @@ impl eframe::App for App {
                     play,
                     playing: play.is_some(),
                     dark: self.settings.dark,
+                    moving: &moving,
                 };
                 match self.score.ui(ui, &frame) {
-                    Some(ScoreAction::SetCaret { track, measure, beat, string, extend, jump }) => {
+                    Some(ScoreAction::SetCaret { track, measure, beat, string, extend, jump, drum, voice, focus_note }) => {
                         if extend {
                             self.editor.extend_to(&song, track, measure, beat);
                         } else {
                             self.editor.goto(&song, track, measure, beat);
                         }
+                        if let Some(v) = voice {
+                            self.editor.caret.voice = v.min(1);
+                        }
                         if let Some(s) = string {
                             self.editor.caret.string = s;
                             self.editor.caret.clamp(&song);
+                        }
+                        if focus_note {
+                            self.editor.note_focus = string;
+                        }
+                        if let Some(key) = drum.filter(|_| !extend) {
+                            let e = self.editor.toggle_drum(&mut self.doc, key);
+                            if let Some(e) = &e {
+                                self.editor.note_focus = Some(e.string);
+                                self.editor.caret.string = e.string;
+                            }
+                            self.preview(e);
                         }
                         if jump && self.playback.is_playing() {
                             let tick = self.editor.caret.tick(&song);
                             self.playback.jump_to(&song, self.editor.caret.measure, tick);
                         }
                     }
+                    Some(ScoreAction::EnterStaff { track, measure, beat, step }) => {
+                        self.editor.goto(&song, track, measure, beat);
+                        let e = self.editor.enter_staff_step(&mut self.doc, step);
+                        if let Some(e) = &e {
+                            self.editor.note_focus = Some(e.string);
+                            self.editor.caret.string = e.string;
+                        }
+                        self.preview(e);
+                        if self.playback.is_playing() {
+                            let tick = self.editor.caret.tick(&song);
+                            self.playback.jump_to(&song, self.editor.caret.measure, tick);
+                        }
+                    }
+                    Some(ScoreAction::PitchGrab { track, measure, beat, voice, string, step, selection }) => {
+                        self.begin_pitch_drag(Grabbed { track, measure, beat, voice, string, step, selection });
+                    }
+                    Some(ScoreAction::PitchMove { step }) => self.nudge_pitch(step),
+                    Some(ScoreAction::PitchDrop { step }) => self.finish_pitch(step),
                     Some(ScoreAction::Command(cmd)) => self.score_command(ui.ctx(), cmd),
                     None => {}
                 }
@@ -1253,4 +1740,37 @@ impl eframe::App for App {
         self.playback.stop();
         self.services.on_exit();
     }
+}
+
+/// A letter key as its character, so drum shortcuts can share one table.
+fn letter_key(key: Key) -> Option<char> {
+    Some(match key {
+        Key::A => 'A',
+        Key::B => 'B',
+        Key::C => 'C',
+        Key::D => 'D',
+        Key::E => 'E',
+        Key::F => 'F',
+        Key::G => 'G',
+        Key::H => 'H',
+        Key::I => 'I',
+        Key::J => 'J',
+        Key::K => 'K',
+        Key::L => 'L',
+        Key::M => 'M',
+        Key::N => 'N',
+        Key::O => 'O',
+        Key::P => 'P',
+        Key::Q => 'Q',
+        Key::R => 'R',
+        Key::S => 'S',
+        Key::T => 'T',
+        Key::U => 'U',
+        Key::V => 'V',
+        Key::W => 'W',
+        Key::X => 'X',
+        Key::Y => 'Y',
+        Key::Z => 'Z',
+        _ => return None,
+    })
 }

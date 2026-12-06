@@ -1,0 +1,8 @@
+RustGuitar for macOS
+
+Drag RustGuitar to your Applications folder.
+
+The build is ad-hoc signed. The first time you open it, macOS may refuse:
+open System Settings, Privacy & Security, and choose Open Anyway.
+
+A build signed with an Apple Developer ID opens without that step.

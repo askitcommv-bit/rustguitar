@@ -14,6 +14,10 @@ pub enum Format {
     Gpx,
     Gp7,
     Midi,
+    /// Power Tab 1.7 (`.ptb`).
+    PowerTab,
+    /// MusicXML, uncompressed or a `.mxl` zip.
+    MusicXml,
 }
 
 impl Format {
@@ -24,19 +28,21 @@ impl Format {
             Format::Gpx => "Guitar Pro 6 (.gpx)",
             Format::Gp7 => "Guitar Pro 7/8 (.gp)",
             Format::Midi => "MIDI (.mid)",
+            Format::PowerTab => "Power Tab 1.7 (.ptb)",
+            Format::MusicXml => "MusicXML (.musicxml .mxl)",
         }
     }
 }
 
 /// Extensions accepted by the open dialog.
-pub const OPEN_EXTENSIONS: &[&str] = &["tg", "gp", "gpx", "gp5", "gp4", "gp3", "mid", "midi"];
+pub const OPEN_EXTENSIONS: &[&str] = &["tg", "gp", "gpx", "gp5", "gp4", "gp3", "mid", "midi", "ptb", "musicxml", "mxl"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveFormat {
     TuxGuitar,
     Gp5,
     Midi,
-    /// Export only: RustGuitar does not read MusicXML back.
+    /// Export only: opening a MusicXML file uses [`Format::MusicXml`].
     MusicXml,
 }
 
@@ -75,6 +81,10 @@ pub enum IoError {
     Gpif(#[from] tg_format_gpif::GpifError),
     #[error(transparent)]
     Midi(#[from] tg_format_midi::MidiImportError),
+    #[error(transparent)]
+    MusicXml(#[from] tg_format_musicxml::ImportError),
+    #[error(transparent)]
+    Ptb(#[from] tg_format_ptb::PtbError),
     #[error("saving as .{0} is not supported (use .tg, .gp5, .mid or .musicxml)")]
     UnsupportedSave(String),
 }
@@ -94,11 +104,21 @@ pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Format> {
     if tg_format_midi::is_midi(bytes) {
         return Some(Format::Midi);
     }
+    if tg_format_ptb::is_ptb(bytes) {
+        return Some(Format::PowerTab);
+    }
+    if tg_format_musicxml::is_musicxml(bytes) {
+        return Some(Format::MusicXml);
+    }
     if bytes.starts_with(b"BCF") {
         return Some(Format::Gpx);
     }
     if bytes.starts_with(b"PK") {
-        // zip: .tg and .gp are both zips; .tg was ruled out above
+        // .mxl and .gp are both zips. A MusicXML package carries container.xml;
+        // a Guitar Pro file does not.
+        if tg_format_musicxml::is_mxl(bytes) {
+            return Some(Format::MusicXml);
+        }
         return Some(Format::Gp7);
     }
     match path.map(ext).as_deref() {
@@ -114,6 +134,8 @@ pub fn read_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Song, IoError> {
         Format::Gp3To5 => tg_format_gtp::read(bytes)?,
         Format::Gpx | Format::Gp7 => tg_format_gpif::read(bytes)?,
         Format::Midi => tg_format_midi::read(bytes)?,
+        Format::PowerTab => tg_format_ptb::read(bytes)?,
+        Format::MusicXml => tg_format_musicxml::import(bytes)?,
     };
     // Defensive: whatever a reader produced, the editor and player get a
     // consistent song.

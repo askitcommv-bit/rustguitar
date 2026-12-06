@@ -6,9 +6,11 @@
 
 use crate::editor::Caret;
 use crate::egui_canvas::{EguiCanvas, from_color32};
+use crate::pitch;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, vec2};
 use std::time::{Duration, Instant};
 use tg_layout::{Layout, LayoutOptions, layout_measures, layout_tracks};
+use tg_model::drums;
 use tg_model::*;
 use tg_render::{CaretMark, Marks, ScorePainter, Style};
 
@@ -27,6 +29,8 @@ pub fn palette(dark: bool) -> tg_render::Palette {
         play: from_color32(t.play),
         play_bg: alpha(t.play, if dark { 24 } else { 18 }),
         select: alpha(t.accent, if dark { 40 } else { 32 }),
+        // Medium cyan: pale cyan disappears on white paper. Brighter on the dark page.
+        moving: if dark { tg_render::Color::rgb(72, 220, 232) } else { tg_render::Color::rgb(0, 148, 176) },
         sounding: alpha(t.play, if dark { 70 } else { 48 }),
         number: from_color32(t.accent),
         lyrics: if dark { tg_render::Color::gray(222) } else { tg_render::Color::gray(30) },
@@ -100,8 +104,8 @@ pub struct ScoreView {
     pub hidden: Vec<usize>,
     last_play_system: Option<usize>,
     last_caret: Option<Caret>,
-    /// Track and last (measure, beat) of a drag selection in progress.
-    drag: Option<(usize, (usize, usize))>,
+    /// A drag in progress: selecting beats, or moving notes on the staff.
+    drag: Option<Drag>,
     preview: Preview,
     /// Screen position of the layout's origin in the last frame.
     last_origin: Option<Pos2>,
@@ -109,10 +113,40 @@ pub struct ScoreView {
     reveal: bool,
 }
 
+enum Drag {
+    /// Selecting beats. Last beat the pointer was on.
+    Select { track: usize, last: (usize, usize) },
+    /// Moving notes. Last staff step reported to the app.
+    Pitch { last_step: i32 },
+}
+
 pub enum ScoreAction {
     /// A click on a beat; `extend` = Shift held or a drag (extend the selection).
     /// `jump`: a plain click (no drag, no Shift); while playing, playback moves there.
-    SetCaret { track: usize, measure: usize, beat: usize, string: Option<u8>, extend: bool, jump: bool },
+    /// `drum` is the kit piece of a plain click on an empty drum staff position.
+    /// `focus_note` is a click on one notehead (or a tab number that has a note).
+    /// `voice` switches the caret's voice when the click landed in the other one.
+    SetCaret {
+        track: usize,
+        measure: usize,
+        beat: usize,
+        string: Option<u8>,
+        extend: bool,
+        jump: bool,
+        drum: Option<u8>,
+        voice: Option<usize>,
+        focus_note: bool,
+    },
+    /// Click on an empty pitched staff: enter a note on this line or space.
+    EnterStaff { track: usize, measure: usize, beat: usize, step: i32 },
+    /// Press on the notation of a beat that has notes. `string` is the
+    /// notehead under the pointer; without it the beat's notes move together.
+    /// `selection` moves the current selection instead.
+    PitchGrab { track: usize, measure: usize, beat: usize, voice: usize, string: Option<u8>, step: i32, selection: bool },
+    /// The pointer moved to another staff step during a pitch drag.
+    PitchMove { step: i32 },
+    /// The pitch drag ended. `step` is set when that last position was not reported yet.
+    PitchDrop { step: Option<i32> },
     /// Chosen from the right-click menu.
     Command(ScoreCommand),
 }
@@ -138,16 +172,19 @@ pub struct ScoreFrame<'a> {
     pub play: Option<(usize, Tick)>,
     pub playing: bool,
     pub dark: bool,
+    /// Notes a pitch edit will move, drawn in cyan.
+    pub moving: &'a [tg_render::MovingNote],
 }
 
 impl ScoreFrame<'_> {
-    fn marks(&self) -> Marks {
+    fn marks(&self) -> Marks<'_> {
         let c = self.caret;
         Marks {
             caret: Some(CaretMark { track: c.track, measure: c.measure, beat: c.beat, string: c.string }),
             selection: self.selection,
             play: self.play,
             current_track: Some(c.track),
+            moving: self.moving,
         }
     }
 }
@@ -217,7 +254,15 @@ impl ScoreView {
         let style = Style { palette: palette(f.dark), music_font: self.music_font };
         let width = ui.available_width();
         let follow = self.follow;
-        let reveal = std::mem::take(&mut self.reveal);
+        // Stop asks to scroll back to the caret, where playback started. The
+        // player only reports stopped a frame later, and this frame is still
+        // following the playhead, so hold the request until it has landed.
+        let mut reveal = std::mem::take(&mut self.reveal);
+        if reveal && f.playing {
+            self.reveal = true;
+            reveal = false;
+            ui.ctx().request_repaint();
+        }
         let caret_changed = self.last_caret != Some(f.caret) || reveal;
         self.last_caret = Some(f.caret);
         let layout = self.layout(f.song, f.revision, f.caret.track, width).clone();
@@ -279,47 +324,104 @@ impl ScoreView {
                 play_system = Some((sy, top, bottom));
             }
 
-            // click: caret (Shift extends); drag: select from the press point
-            // to the beat under the pointer, within the track it started in
+            // On the notation staff a drag moves pitches and a click on an
+            // empty beat enters a note. Tab, Shift, and an empty staff still
+            // drag out a beat selection.
             let hit_at = |pos: Pos2| {
                 let local = pos - origin;
                 layout.hit_test(local.x, local.y).and_then(|h| h.beat.map(|b| (h, b)))
             };
+            let step_at = |pos: Pos2, hit: tg_layout::Hit| notation_step(&layout, origin, pos, hit);
             let shift = ui.input(|i| i.modifiers.shift);
-            if resp.drag_started_by(egui::PointerButton::Primary) {
-                if let Some((hit, beat)) = ui.input(|i| i.pointer.press_origin()).and_then(hit_at) {
-                    action = Some(ScoreAction::SetCaret {
-                        track: hit.track,
-                        measure: hit.measure,
-                        beat,
-                        string: hit.string,
-                        extend: shift,
-                        jump: false,
-                    });
-                    self.drag = Some((hit.track, (hit.measure, beat)));
+            let pointer = resp.interact_pointer_pos();
+            if resp.drag_stopped() {
+                if let Some(Drag::Pitch { last_step }) = self.drag {
+                    let step = pointer
+                        .and_then(|pos| hit_at(pos).and_then(|(hit, _)| step_at(pos, hit)))
+                        .filter(|step| *step != last_step);
+                    action = Some(ScoreAction::PitchDrop { step });
+                }
+                self.drag = None;
+            } else if resp.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(pos) = ui.input(|i| i.pointer.press_origin())
+                    && let Some((hit, beat)) = hit_at(pos)
+                {
+                    let step = step_at(pos, hit).filter(|_| !shift);
+                    let in_selection = step.is_some()
+                        && hit.track == f.caret.track
+                        && f.selection.is_some_and(|span| pitch::selection_moves_together(span) && pitch::span_contains(f.song, hit.track, hit.measure, beat, span));
+                    if let Some(step) = step
+                        && (in_selection || pitch::beat_has_notes(f.song, hit.track, hit.measure, beat))
+                    {
+                        let (voice, string) = if in_selection {
+                            (f.caret.voice, None)
+                        } else {
+                            match pitch::note_on_step(f.song, hit.track, hit.measure, beat, step, f.caret.voice) {
+                                Some((voice, string)) => (voice, Some(string)),
+                                None => (pitch::voice_with_notes(f.song, hit.track, hit.measure, beat, f.caret.voice).unwrap_or(f.caret.voice), None),
+                            }
+                        };
+                        action = Some(ScoreAction::PitchGrab {
+                            track: hit.track,
+                            measure: hit.measure,
+                            beat,
+                            voice,
+                            string,
+                            step,
+                            selection: in_selection,
+                        });
+                        self.drag = Some(Drag::Pitch { last_step: step });
+                    } else {
+                        action = Some(ScoreAction::SetCaret {
+                            track: hit.track,
+                            measure: hit.measure,
+                            beat,
+                            string: hit.string,
+                            extend: shift,
+                            jump: false,
+                            drum: None,
+                            voice: None,
+                            focus_note: false,
+                        });
+                        self.drag = Some(Drag::Select { track: hit.track, last: (hit.measure, beat) });
+                    }
                 }
             } else if resp.dragged_by(egui::PointerButton::Primary) {
-                if let (Some((track, last)), Some((hit, beat))) = (self.drag, resp.interact_pointer_pos().and_then(hit_at))
-                    && hit.track == track
-                    && (hit.measure, beat) != last
-                {
-                    action = Some(ScoreAction::SetCaret { track, measure: hit.measure, beat, string: None, extend: true, jump: false });
-                    self.drag = Some((track, (hit.measure, beat)));
+                match self.drag {
+                    Some(Drag::Select { track, last }) => {
+                        if let Some((hit, beat)) = pointer.and_then(hit_at)
+                            && hit.track == track
+                            && (hit.measure, beat) != last
+                        {
+                            action = Some(ScoreAction::SetCaret {
+                                track,
+                                measure: hit.measure,
+                                beat,
+                                string: None,
+                                extend: true,
+                                jump: false,
+                                drum: None,
+                                voice: None,
+                                focus_note: false,
+                            });
+                            self.drag = Some(Drag::Select { track, last: (hit.measure, beat) });
+                        }
+                    }
+                    Some(Drag::Pitch { last_step }) => {
+                        if let Some(step) = pointer.and_then(|pos| hit_at(pos).and_then(|(hit, _)| step_at(pos, hit)))
+                            && step != last_step
+                        {
+                            action = Some(ScoreAction::PitchMove { step });
+                            self.drag = Some(Drag::Pitch { last_step: step });
+                        }
+                    }
+                    None => {}
                 }
             } else if resp.clicked()
-                && let Some((hit, beat)) = resp.interact_pointer_pos().and_then(hit_at)
+                && let Some(pos) = pointer
+                && let Some((hit, beat)) = hit_at(pos)
             {
-                action = Some(ScoreAction::SetCaret {
-                    track: hit.track,
-                    measure: hit.measure,
-                    beat,
-                    string: hit.string,
-                    extend: shift,
-                    jump: !shift,
-                });
-            }
-            if resp.drag_stopped() {
-                self.drag = None;
+                action = Some(click_action(f, hit, beat, shift, step_at(pos, hit)));
             }
             resp.context_menu(|ui| {
                 let selected = f.selection.is_some();
@@ -509,4 +611,56 @@ impl ScoreView {
                 });
             });
     }
+}
+
+/// Staff step when the pointer is on the notation, not the tab.
+/// A y that is closer to a string than to a staff step belongs to the tab.
+fn notation_step(layout: &Layout, origin: Pos2, pos: Pos2, hit: tg_layout::Hit) -> Option<i32> {
+    let step = hit.staff_step?;
+    let local = pos - origin;
+    let si = (local.y / layout.system_height.max(1.0)).floor();
+    if si < 0.0 {
+        return Some(step);
+    }
+    let sys = layout.systems.get(si as usize)?;
+    let local_y = local.y - sys.y;
+    let m = &layout.staves.get(hit.staff)?.metrics;
+    if let Some(string) = hit.string {
+        let d_staff = (local_y - m.staff_step_y(step)).abs();
+        let d_tab = (local_y - m.string_y(string)).abs();
+        if d_tab <= d_staff {
+            return None;
+        }
+    }
+    Some(step)
+}
+
+fn click_action(f: &ScoreFrame, hit: tg_layout::Hit, beat: usize, shift: bool, step: Option<i32>) -> ScoreAction {
+    let caret = |string, extend, jump, drum, voice, focus_note| ScoreAction::SetCaret {
+        track: hit.track,
+        measure: hit.measure,
+        beat,
+        string,
+        extend,
+        jump,
+        drum,
+        voice,
+        focus_note,
+    };
+    let Some(step) = step.filter(|_| !shift) else {
+        let focus = !shift && hit.string.is_some_and(|s| pitch::string_has_note(f.song, hit.track, hit.measure, beat, f.caret.voice, s));
+        return caret(hit.string, shift, !shift, None, None, focus);
+    };
+    if let Some((voice, string)) = pitch::note_on_step(f.song, hit.track, hit.measure, beat, step, f.caret.voice) {
+        return caret(Some(string), false, true, None, Some(voice), true);
+    }
+    if !f.song.track_is_percussion(hit.track) && !pitch::beat_has_notes(f.song, hit.track, hit.measure, beat) {
+        return ScoreAction::EnterStaff { track: hit.track, measure: hit.measure, beat, step };
+    }
+    if f.song.track_is_percussion(hit.track) {
+        let drum = drums::key_at(drums::pitch_on_step(step));
+        return caret(None, false, true, drum, None, false);
+    }
+    let voice = pitch::voice_with_notes(f.song, hit.track, hit.measure, beat, f.caret.voice);
+    caret(None, false, true, None, voice, false)
 }
