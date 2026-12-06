@@ -762,7 +762,7 @@ fn build(mut parts: Vec<MxPart>) -> Song {
         track.offset = part.capo;
         let mut clef = if part.percussion { Clef::Treble } else { part.clef };
         let mut key = 0i8;
-        for i in 0..song.headers.len() {
+        for (i, header) in song.headers.iter().enumerate() {
             if let Some(m) = part.measures.get(i) {
                 if let Some(c) = m.clef
                     && !part.percussion
@@ -774,8 +774,8 @@ fn build(mut parts: Vec<MxPart>) -> Song {
                 }
             }
             let mut measure = Measure { clef, key_signature: key, ..Default::default() };
-            let origin = song.headers[i].start;
-            let length = song.headers[i].length();
+            let origin = header.start;
+            let length = header.length();
             if let Some(mx) = part.measures.get(i) {
                 place_events(&track, &mut measure, origin, &mx.events);
                 fill_gaps(&mut measure, origin, length);

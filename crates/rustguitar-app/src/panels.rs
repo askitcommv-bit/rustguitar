@@ -344,8 +344,7 @@ fn audio_row(ui: &mut Ui, song: &Song, ai: usize, a: &AudioRow, rows: &AudioRows
     let last = (((clip.max.x - ov.min.x) / CELL).ceil().max(0.0) as usize).min(n);
     let per_peak = tg_audio::read::PEAK_FRAMES as f64 / *rate as f64;
     let wave = color.gamma_multiply(0.9);
-    for mi in first..last {
-        let (t0, t1) = rows.measure_times[mi];
+    for (mi, &(t0, t1)) in rows.measure_times.iter().enumerate().take(last).skip(first) {
         let cell_x = ov.min.x + mi as f32 * CELL;
         p.rect_filled(Rect::from_min_size(pos2(cell_x, ov.min.y), vec2(CELL - 2.0, 18.0)), 2.0, t.control_hover.gamma_multiply(0.35));
         // three columns per cell
@@ -566,13 +565,13 @@ pub fn fretboard(ui: &mut Ui, track: &Track, marks: &FretMarks, caret_string: u8
     for f in 1..=frets {
         painter.line_segment([pos2(fret_x(f), board.min.y + 5.0), pos2(fret_x(f), board.max.y - 5.0)], Stroke::new(1.0, fret_color));
     }
-    for s in 0..strings {
+    for (s, string) in track.strings.iter().enumerate() {
         let y = sy(s);
         let caret = s as u8 + 1 == caret_string;
         let thick = 0.8 + s as f32 * 0.22;
         let base = if t.dark { Color32::from_gray(150) } else { Color32::from_gray(120) };
         painter.line_segment([pos2(nut_x - 14.0, y), pos2(board.max.x - 6.0, y)], Stroke::new(thick, if caret { t.accent } else { base }));
-        let name = tg_model::gm::pitch_class(track.strings[s].value as i32);
+        let name = tg_model::gm::pitch_class(string.value as i32);
         painter.text(
             pos2(r.min.x + label_w / 2.0, y),
             Align2::CENTER_CENTER,

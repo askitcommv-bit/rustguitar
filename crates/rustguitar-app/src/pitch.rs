@@ -124,10 +124,11 @@ pub fn hold_span(song: &Song, track: usize, span: Span) -> Vec<Held> {
     let Some(track_m) = song.tracks.get(track) else { return out };
     match span {
         Span::Measures { first, last } => {
-            for measure in first..=last.min(track_m.measures.len().saturating_sub(1)) {
-                for (beat, b) in track_m.measures[measure].beats.iter().enumerate() {
-                    for voice in 0..2 {
-                        for n in &b.voices[voice].notes {
+            let end = last.min(track_m.measures.len().saturating_sub(1));
+            for (measure, m) in track_m.measures.iter().enumerate().take(end + 1).skip(first) {
+                for (beat, b) in m.beats.iter().enumerate() {
+                    for (voice, v) in b.voices.iter().enumerate() {
+                        for n in &v.notes {
                             if let Some(h) = hold_note(song, track, measure, beat, voice, n) {
                                 out.push(h);
                             }

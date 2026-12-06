@@ -72,8 +72,8 @@ pub fn build(song: &Song, opts: &BuildOptions) -> Sequence {
     let mut b = Builder { song, opts, order: &order, tempo_map: &tempo_map, raw: Vec::new(), notes: Vec::new() };
     b.add_setup(&router);
     b.add_metronome();
-    for ti in 0..song.tracks.len() {
-        b.add_track(ti, router.route(song.tracks[ti].channel_id));
+    for (ti, track) in song.tracks.iter().enumerate() {
+        b.add_track(ti, router.route(track.channel_id));
     }
     let Builder { raw, notes, .. } = b;
     finish(song, order, tempo_map, router, raw, notes)
@@ -161,8 +161,7 @@ impl<'a> Builder<'a> {
         for (j, &pb) in pbs.iter().enumerate() {
             let beat = self.beat(track, pb);
             let strum = self.strum_offsets(track, beat);
-            for v in 0..beat.voices.len() {
-                let voice = &beat.voices[v];
+            for (v, voice) in beat.voices.iter().enumerate() {
                 if voice.empty || voice.notes.is_empty() {
                     continue;
                 }
