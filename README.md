@@ -210,7 +210,7 @@ command instead of downloading. The state files live in the app's data folder (`
 | `formats/tg-format-ptb` | Power Tab 1.7 (`.ptb`) reader |
 | `formats/tg-format-tef` | TablEdit v2 and v3 (`.tef`) reader |
 | `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs; FFmpeg and SoundFont downloads (HTTPS through WinHTTP or curl, no GUI) |
-| `rustguitar-app` | The egui desktop application |
+| `rustguitar-app` | The egui desktop & Android application |
 
 Every crate below the app is free of GUI code and has its own tests (`cargo test --workspace`, about 400 tests).
 
@@ -234,6 +234,8 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
     3/4 bar appended at the end keeps its 3/4). Shared header data (tempo, repeats, markers) is never overwritten.
   * Deleting beats closes up each measure (the end fills with rests); deleting measures clears them to rests.
   * Pasted content never starts tied to the note before it.
+* **Panels & focus mode:** the top-bar **Panels** button consolidates every docked panel (Edit, Instrument, **Tracks**), floating tool (Amp & tone, Tuner, Lyrics), and score toggle in one place, with one-tap **Focus score** (hides all panels for full-screen reading) and **Show default** presets.
+* **Master volume & mute:** the top-bar speaker button gives quick access to the global volume slider and one-click app mute (right-click toggles mute directly), scaling and muting the synth, amp/reverb tails, metronome, preview notes, and imported audio tracks together.
 * **View → All tracks** stacks every track's staff in each system. Measures share their widths and beats at the same tick line up across
   tracks (each measure is spaced on the union of its tracks' beat starts). Clicking a staff makes that track current.
 * **Hide a track from the all-tracks view:** right-click it in the track list and untick "Show in all-tracks view". It keeps
