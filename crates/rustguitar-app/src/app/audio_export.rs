@@ -158,6 +158,7 @@ impl App {
             w.audio.resize(audio_names.len(), true);
         }
         let running = w.running.as_ref().map(|r| f32::from_bits(r.progress.load(Ordering::Relaxed)));
+        let mut pick_folder = false;
         egui::Window::new("Export audio")
             .id(egui::Id::unique("audio_export"))
             .open(&mut open)
@@ -251,10 +252,8 @@ impl App {
                     widgets::section(ui, "SAVE TO");
                     ui.horizontal(|ui| {
                         let folder = prefs.folder.as_ref().map_or("Choose a folder…".to_string(), |p| p.display().to_string());
-                        if ui.button(RichText::new(folder).size(12.0)).clicked()
-                            && let Some(p) = rfd::FileDialog::new().set_title("Export audio to").pick_folder()
-                        {
-                            prefs.folder = Some(p);
+                        if ui.button(RichText::new(folder).size(12.0)).clicked() {
+                            pick_folder = true;
                         }
                     });
                     ui.horizontal(|ui| {
@@ -299,6 +298,9 @@ impl App {
 
         if cancel && let Some(r) = &self.audio_export.running {
             r.cancel.store(true, Ordering::Relaxed);
+        }
+        if pick_folder {
+            self.files.pick_folder(crate::file_dialog::Purpose::PickExportFolder, "Export audio to");
         }
         if start && let Some(sf) = soundfont {
             if prefs.file_type.ffmpeg_args().is_some() && ffmpeg.is_none() {

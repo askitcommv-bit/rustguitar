@@ -31,6 +31,8 @@ pub enum Action {
     UseSystemSynth,
     /// A preview is starting: pause the song so the two don't play over each other.
     StopPlayback,
+    /// Open a file picker to import a downloaded `.sf2` SoundFont file.
+    PickImportFile,
     Info(String),
     Error {
         title: String,
@@ -515,10 +517,8 @@ impl SoundFontWindow {
                 self.progress_row(ui, t);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Saved it somewhere else?").small().color(t.text_muted));
-                    if ui.small_button("Choose the file…").clicked()
-                        && let Some(file) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file()
-                    {
-                        self.import_from(file);
+                    if ui.small_button("Choose the file…").clicked() {
+                        out.push(Action::PickImportFile);
                     }
                 });
             });
@@ -608,7 +608,7 @@ impl SoundFontWindow {
     }
 
     /// The user saved the browser download somewhere else: watch that file instead.
-    fn import_from(&mut self, file: PathBuf) {
+    pub fn import_from(&mut self, file: PathBuf) {
         let Some(run) = self.job.take() else { return };
         let Target::Artifact(id) = run.target else {
             self.job = Some(run);

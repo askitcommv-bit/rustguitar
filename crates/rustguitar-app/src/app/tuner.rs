@@ -72,11 +72,13 @@ impl App {
         if self.tuner.open {
             self.close_tuner();
         } else {
+            #[cfg(target_os = "android")]
+            crate::android::platform::request_mic_permission();
             self.tuner.open = true;
         }
     }
 
-    fn close_tuner(&mut self) {
+    pub(super) fn close_tuner(&mut self) {
         // dropping the engine releases the microphone
         self.tuner = TunerWindow::default();
         self.playback.stop_preview();

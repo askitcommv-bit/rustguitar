@@ -121,6 +121,24 @@ The app is ad-hoc signed, so the first launch needs **Open Anyway** in System Se
 only when the repository secrets are set (`MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`,
 `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`). Every push also runs the tests on macOS, without packaging, so the Mac build cannot quietly break.
 
+## Building for Android
+
+RustGuitar runs on Android 10+ (API 29+) phones and tablets using the exact same Rust/egui interface over `NativeActivity`, AAudio (`cpal`), and Android's Storage Access Framework — packaged with the Android SDK tools directly (no Gradle).
+
+**Requirements:** Android SDK (`platform-tools`, `build-tools`, platform jar), NDK r26+, JDK 17+, `cargo-ndk`, and Rust targets (`rustup target add aarch64-linux-android x86_64-linux-android`).
+
+```powershell
+# Universal release APK (arm64-v8a + x86_64) in dist\android\
+powershell -ExecutionPolicy Bypass -File scripts\package-android.ps1
+
+# Install directly to a connected tablet or emulator over ADB:
+powershell -ExecutionPolicy Bypass -File scripts\package-android.ps1 -Abi arm64-v8a -Install -Device <adb-serial>
+```
+
+* **Sound:** built-in `rustysynth` + `tg-amp` DSP over AAudio. First launch offers a one-tap download of GeneralUser GS via Android's native `HttpURLConnection`.
+* **Files:** Open/Save/Export use Android's Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), and tapping `.gp`/`.gp5`/`.gpx`/`.tg`/`.tef`/`.ptb`/`.mid` files in Android Files opens them directly in RustGuitar. A copy of `demo.gp5` is placed in `Android/data/fun.askit.rustguitar/files/Songs/` on first launch.
+* **Display & navigation:** respects edge-to-edge system bars, display cutouts, and soft keyboard insets; Back dismisses open dialogs/windows before sending the app to the background.
+
 ## Building a Windows release
 
 Every build handed out has its own version. Bump `version` under `[workspace.package]` in `Cargo.toml` (patch number: 0.1.1, 0.1.2, …),

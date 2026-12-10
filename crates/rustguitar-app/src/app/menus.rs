@@ -341,12 +341,13 @@ impl App {
         if item(ui, "Get SoundFonts…", "") {
             self.soundfonts.open();
         }
-        if item(ui, "Choose SoundFont…", "")
-            && let Some(p) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file()
-        {
-            self.settings.soundfont = Some(p);
-            self.settings.midi_port = None;
-            self.reopen_output();
+        if item(ui, "Choose SoundFont…", "") {
+            self.files.pick_file(
+                crate::file_dialog::Purpose::LoadSoundFont,
+                Some("Choose SoundFont"),
+                &[crate::file_dialog::Filter { name: "SoundFont", extensions: &["sf2"] }],
+                None,
+            );
         }
         if ui.add(egui::Slider::new(&mut self.settings.master_volume, 0.0..=1.0).text("Volume")).changed() {
             self.playback.player.set_master_volume(self.settings.master_volume);

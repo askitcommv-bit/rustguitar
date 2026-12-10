@@ -45,6 +45,18 @@ pub fn get(req: &Request, max_bytes: usize) -> Result<Response, String> {
     Ok(Response { status, body })
 }
 
+/// Signature of a custom blocking streaming transport (used on Android to call
+/// `java.net.HttpURLConnection` via JNI without pulling JNI into `rg-services`).
+pub type StreamFn =
+    fn(&Url, &Request, &mut dyn FnMut(u16, u64) -> Result<(), String>, &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<u16, String>;
+
+static CUSTOM_STREAM: std::sync::OnceLock<StreamFn> = std::sync::OnceLock::new();
+
+/// Installs a platform-provided HTTPS streaming transport (called once at Android startup).
+pub fn set_custom_stream(f: StreamFn) {
+    let _ = CUSTOM_STREAM.set(f);
+}
+
 /// GETs `req.url` and hands the body over chunk by chunk. `on_head(status, content_length)`
 /// runs once before the body (content length 0 when unknown) and can refuse the response;
 /// `on_chunk` receives the body. Returns the HTTP status.
@@ -54,6 +66,9 @@ pub fn stream(
     on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<u16, String> {
     let url = Url::parse(req.url)?;
+    if let Some(f) = CUSTOM_STREAM.get() {
+        return f(&url, req, on_head, on_chunk);
+    }
     imp::stream(&url, req, on_head, on_chunk)
 }
 
@@ -217,7 +232,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android")))]
 mod imp {
     use super::curl::{self, Head};
     use super::{Request, Url};
@@ -279,9 +294,23 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "android")]
+mod imp {
+    use super::{Request, Url};
+
+    pub fn stream(
+        _url: &Url,
+        _req: &Request,
+        _on_head: &mut dyn FnMut(u16, u64) -> Result<(), String>,
+        _on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<u16, String> {
+        Err("Android HTTP bridge is not initialized".into())
+    }
+}
+
 /// Driving the `curl` program: its command line, the response headers it prints before the
 /// body (`--dump-header -`), and its exit codes. Pure functions, tested on every platform.
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "android")), test))]
 mod curl {
     use super::Request;
     use std::io::BufRead;

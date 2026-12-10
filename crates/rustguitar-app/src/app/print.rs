@@ -32,27 +32,40 @@ impl App {
     }
 
     pub(super) fn export_pdf(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.doc_stem()));
-        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
+        let dir = self.doc.path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf);
+        self.files.save_file(
+            crate::file_dialog::Purpose::ExportPdf,
+            &format!("{}.pdf", self.doc_stem()),
+            &[crate::file_dialog::Filter { name: "PDF", extensions: &["pdf"] }],
+            dir.as_deref(),
+        );
+    }
+
+    pub(super) fn finish_export_pdf(&mut self, path: std::path::PathBuf, target: crate::file_dialog::SaveTarget) {
         let (n, pdf) = self.print_pdf();
         let result = pdf.and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match result {
             Ok(()) => {
-                self.notify(format!("Saved {n} page{} to {}", if n == 1 { "" } else { "s" }, path.display()), false);
+                let msg = format!("Saved {n} page{} to {}", if n == 1 { "" } else { "s" }, path.display());
+                if !self.files.commit_save(&path, target, msg.clone()) {
+                    self.notify(msg, false);
+                }
             }
             Err(e) => self.fail("Could not save the PDF", format!("{}\n\n{e}", path.display())),
         }
     }
 
     pub(super) fn export_svg(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("SVG", &["svg"]).set_file_name(format!("{}.svg", self.doc_stem()));
-        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
+        let dir = self.doc.path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf);
+        self.files.save_file(
+            crate::file_dialog::Purpose::ExportSvg,
+            &format!("{}.svg", self.doc_stem()),
+            &[crate::file_dialog::Filter { name: "SVG", extensions: &["svg"] }],
+            dir.as_deref(),
+        );
+    }
+
+    pub(super) fn finish_export_svg(&mut self, path: std::path::PathBuf, target: crate::file_dialog::SaveTarget) {
         let song = self.doc.song.clone();
         let tracks: Vec<usize> = (0..song.tracks.len())
             .filter(|t| (self.score.multi_track && !self.score.hidden.contains(t)) || *t == self.editor.caret.track)
@@ -63,7 +76,10 @@ impl App {
         match std::fs::write(&path, svg) {
             Ok(()) => {
                 let n = pages.len();
-                self.notify(format!("Saved {n} page{} as SVG to {}", if n == 1 { "" } else { "s" }, path.display()), false);
+                let msg = format!("Saved {n} page{} as SVG to {}", if n == 1 { "" } else { "s" }, path.display());
+                if !self.files.commit_save(&path, target, msg.clone()) {
+                    self.notify(msg, false);
+                }
             }
             Err(e) => self.fail("Could not save the SVG", format!("{}\n\n{e}", path.display())),
         }

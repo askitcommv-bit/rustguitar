@@ -6,6 +6,7 @@
 //! download). Instead the app takes the requests at the end of each frame and
 //! hands them to the operating system.
 
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 
 /// Open (and remove) every URL requested this frame. Call once per frame,
@@ -41,6 +42,13 @@ fn open(url: &str) {
         log::warn!("not opening non-web link {url}");
         return;
     }
+    #[cfg(target_os = "android")]
+    {
+        if let Err(e) = crate::android::platform::open_url(url) {
+            log::warn!("could not open {url}: {e}");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
     if let Err(e) = launch(url.as_ref()) {
         log::warn!("could not open {url}: {e}");
     }
@@ -49,6 +57,12 @@ fn open(url: &str) {
 /// Open a file the app itself wrote (the PDF to print) in the desktop's default app for it.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn open_file(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        Err("Use Export PDF… to save the PDF to your device and print it.".into())
+    }
+    #[cfg(not(target_os = "android"))]
     launch(path.as_os_str()).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound if cfg!(all(unix, not(target_os = "macos"))) => {
             "xdg-open isn't installed (it comes with the xdg-utils package)".to_string()
@@ -58,6 +72,7 @@ pub fn open_file(path: &std::path::Path) -> Result<(), String> {
 }
 
 /// Hand `target` (a URL or a file) to the operating system's opener.
+#[cfg(not(target_os = "android"))]
 fn launch(target: &std::ffi::OsStr) -> std::io::Result<()> {
     #[cfg(windows)]
     {

@@ -159,6 +159,8 @@ pub struct App {
     sound_offer: bool,
     /// A print job running in the background, reporting pages printed.
     printing: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
+    /// Cross-platform open/save file dialogs (rfd on desktop, Android SAF on Android).
+    files: crate::file_dialog::FileDialogs,
     /// Developer screenshots (cargo feature `snapshot`).
     #[cfg(feature = "snapshot")]
     snapshot: Option<crate::snapshot::Snapshot>,
@@ -254,6 +256,7 @@ impl App {
             audio_export: Default::default(),
             amp: Default::default(),
             audio: Default::default(),
+            files: crate::file_dialog::FileDialogs::new(),
             #[cfg(feature = "snapshot")]
             snapshot: crate::snapshot::Snapshot::from_env(),
         };
@@ -290,6 +293,14 @@ impl App {
                 }
                 soundfont_window::Action::UseSystemSynth => self.use_system_synth(),
                 soundfont_window::Action::StopPlayback => self.playback.pause(),
+                soundfont_window::Action::PickImportFile => {
+                    self.files.pick_file(
+                        crate::file_dialog::Purpose::ImportSoundFont,
+                        Some("Import SoundFont"),
+                        &[crate::file_dialog::Filter { name: "SoundFont", extensions: &["sf2"] }],
+                        None,
+                    );
+                }
                 soundfont_window::Action::Info(text) => self.notes.info(text),
                 soundfont_window::Action::Error { title, detail } => self.notes.error(title, detail),
             }
@@ -341,48 +352,79 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        let mut d = rfd::FileDialog::new()
-            .add_filter("Songs and projects", &[tg_io::OPEN_EXTENSIONS, &[audio_tracks::PROJECT_EXTENSION]].concat())
-            .add_filter("All files", &["*"]);
-        if let Some(dir) = &self.settings.last_dir {
-            d = d.set_directory(dir);
-        }
-        if let Some(p) = d.pick_file() {
-            self.open_path(&p);
-        }
+        let exts = [tg_io::OPEN_EXTENSIONS, &[audio_tracks::PROJECT_EXTENSION]].concat();
+        let dir = self.settings.last_dir.clone();
+        self.files.pick_file(
+            crate::file_dialog::Purpose::OpenSong,
+            Some("Open song or project"),
+            &[
+                crate::file_dialog::Filter { name: "Songs and projects", extensions: &exts },
+                crate::file_dialog::Filter { name: "All files", extensions: &["*"] },
+            ],
+            dir.as_deref(),
+        );
     }
 
     fn save(&mut self, save_as: bool) -> bool {
-        let path = match (&self.doc.path, save_as) {
-            (Some(p), false) if tg_io::SaveFormat::from_path(p).is_some() && !is_export_only(p) => p.clone(),
-            _ => {
-                let stem =
-                    self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| {
-                        if self.doc.song.info.name.is_empty() { "untitled".into() } else { self.doc.song.info.name.clone() }
-                    });
-                let mut d = rfd::FileDialog::new()
-                    .add_filter("TuxGuitar", &["tg"])
-                    .add_filter("Guitar Pro 7/8", &["gp"])
-                    .add_filter("Guitar Pro 5", &["gp5"])
-                    .add_filter("MIDI", &["mid"])
-                    .set_file_name(format!("{stem}.tg"));
-                if let Some(dir) = &self.settings.last_dir {
-                    d = d.set_directory(dir);
-                }
-                match d.save_file() {
-                    Some(p) => p,
-                    None => return false,
-                }
+        self.save_with_after(save_as, None)
+    }
+
+    fn save_with_after(&mut self, save_as: bool, after_discard: Option<AfterDiscard>) -> bool {
+        let direct_path = match (&self.doc.path, save_as) {
+            (Some(p), false)
+                if tg_io::SaveFormat::from_path(p).is_some()
+                    && !is_export_only(p)
+                    && !crate::file_dialog::FileDialogs::is_ephemeral_cache_path(p) =>
+            {
+                Some(p.clone())
             }
+            _ => None,
         };
+        if let Some(path) = direct_path {
+            let ok = self.write_song_to(path, crate::file_dialog::SaveTarget::default());
+            if ok && let Some(then) = after_discard {
+                self.after_discard(then);
+            }
+            return ok;
+        }
+        let stem = self
+            .doc
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| if self.doc.song.info.name.is_empty() { "untitled".into() } else { self.doc.song.info.name.clone() });
+        let dir = self.settings.last_dir.clone();
+        let after = after_discard.map(after_discard_to_action);
+        self.files.save_file(
+            crate::file_dialog::Purpose::SaveSong { after_discard: after },
+            &format!("{stem}.tg"),
+            &[
+                crate::file_dialog::Filter { name: "TuxGuitar", extensions: &["tg"] },
+                crate::file_dialog::Filter { name: "Guitar Pro 7/8", extensions: &["gp"] },
+                crate::file_dialog::Filter { name: "Guitar Pro 5", extensions: &["gp5"] },
+                crate::file_dialog::Filter { name: "MIDI", extensions: &["mid"] },
+            ],
+            dir.as_deref(),
+        );
+        // On desktop the dialog already completed synchronously; drain now so callers
+        // (such as confirm_discard) see immediate completion.
+        self.poll_file_dialogs();
+        false
+    }
+
+    fn write_song_to(&mut self, path: PathBuf, target: crate::file_dialog::SaveTarget) -> bool {
         match tg_io::save(&self.doc.song, &path) {
             Ok(()) => {
-                if is_export_only(&path) {
-                    self.notify(format!("Exported {}", path.display()), false);
+                let msg = if is_export_only(&path) {
+                    format!("Exported {}", path.display())
                 } else {
                     self.settings.add_recent(&path);
                     self.doc.mark_saved(path.clone());
-                    self.notify(format!("Saved {}", path.display()), false);
+                    format!("Saved {}", path.display())
+                };
+                if !self.files.commit_save(&path, target, msg.clone()) {
+                    self.notify(msg, false);
                 }
                 true
             }
@@ -396,10 +438,84 @@ impl App {
     fn export(&mut self, ext: &str, name: &str) {
         let stem =
             self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "song".into());
-        if let Some(p) = rfd::FileDialog::new().add_filter(name, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() {
-            match tg_io::save(&self.doc.song, &p) {
-                Ok(()) => self.notify(format!("Exported {}", p.display()), false),
-                Err(e) => self.fail("Export failed", format!("{}\n\n{e}", p.display())),
+        self.files.save_file(
+            crate::file_dialog::Purpose::ExportSong,
+            &format!("{stem}.{ext}"),
+            &[crate::file_dialog::Filter { name, extensions: &[ext] }],
+            None,
+        );
+    }
+
+    fn poll_file_dialogs(&mut self) {
+        use crate::file_dialog::{Outcome, Purpose};
+        for answer in self.files.poll() {
+            match answer.outcome {
+                Outcome::Cancelled => {}
+                Outcome::Failed(e) => self.fail("File dialog failed", e),
+                Outcome::Picked(paths) => match answer.purpose {
+                    Purpose::OpenSong => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.open_path(&p);
+                        }
+                    }
+                    Purpose::LoadSoundFont => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.settings.soundfont = Some(p);
+                            self.settings.midi_port = None;
+                            self.reopen_output();
+                        }
+                    }
+                    Purpose::ImportSoundFont => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.soundfonts.import_from(p);
+                        }
+                    }
+                    Purpose::LoadCabIr { track } => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.finish_load_cab_ir(track, p);
+                        }
+                    }
+                    Purpose::ImportAudio => self.import_audio(paths),
+                    Purpose::PickFfmpeg => {
+                        if let Some(p) = paths.into_iter().next() {
+                            self.finish_pick_ffmpeg(p);
+                        }
+                    }
+                    _ => {}
+                },
+                Outcome::SaveTo { path, target } => match answer.purpose {
+                    Purpose::SaveSong { after_discard } => {
+                        if self.write_song_to(path, target)
+                            && let Some(then) = after_discard
+                        {
+                            self.after_discard(action_to_after_discard(then));
+                        }
+                    }
+                    Purpose::ExportSong => match tg_io::save(&self.doc.song, &path) {
+                        Ok(()) => {
+                            let msg = format!("Exported {}", path.display());
+                            if !self.files.commit_save(&path, target, msg.clone()) {
+                                self.notify(msg, false);
+                            }
+                        }
+                        Err(e) => self.fail("Export failed", format!("{}\n\n{e}", path.display())),
+                    },
+                    Purpose::ExportPdf => self.finish_export_pdf(path, target),
+                    Purpose::ExportSvg => self.finish_export_svg(path, target),
+                    Purpose::SaveProject { song_path } => self.finish_save_project(song_path, path, target),
+                    _ => {}
+                },
+                Outcome::Folder(folder) => {
+                    if matches!(answer.purpose, Purpose::PickExportFolder) {
+                        self.settings.audio_export.folder = Some(folder);
+                    }
+                }
+            }
+        }
+        for commit in self.files.poll_save_commits() {
+            match commit {
+                Ok(msg) => self.notify(msg, false),
+                Err(e) => self.fail("Could not write to chosen file", e),
             }
         }
     }
@@ -434,7 +550,7 @@ impl App {
         let mut choice = None;
         let name = self.doc.title().trim_end_matches(" *").to_string();
         let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
-            ui.set_width(400.0);
+            ui.set_width(400.0_f32.min(ctx.content_rect().width() - 32.0).max(240.0));
             ui.label(RichText::new("Save your changes?").size(16.0).strong().color(t.text));
             ui.add_space(4.0);
             ui.label(RichText::new(format!("“{name}” has changes that aren't saved yet.")).color(t.text_muted));
@@ -460,9 +576,7 @@ impl App {
             None => self.confirm = Some(then),
             Some(Choice::Cancel) => {}
             Some(Choice::Save) => {
-                if self.save(false) {
-                    self.after_discard(then);
-                }
+                self.save_with_after(false, Some(then));
             }
             Some(Choice::Discard) => {
                 self.doc.dirty = false;
@@ -1529,6 +1643,9 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
 
+        self.poll_file_dialogs();
+        #[cfg(target_os = "android")]
+        self.poll_android_events(ctx);
         self.poll_printing(ctx);
         self.audio_tracks_tick(ctx);
         // delayed update check; closing to install a downloaded update
@@ -1862,6 +1979,98 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.playback.stop();
         self.services.on_exit();
+    }
+
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::android::insets::apply(ctx, raw_input);
+    }
+
+    #[cfg(target_os = "android")]
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let t = Tokens::for_dark(self.settings.dark);
+        t.canvas.to_normalized_gamma_f32()
+    }
+}
+
+fn after_discard_to_action(a: AfterDiscard) -> crate::file_dialog::AfterSaveAction {
+    match a {
+        AfterDiscard::New => crate::file_dialog::AfterSaveAction::New,
+        AfterDiscard::Open(p) => crate::file_dialog::AfterSaveAction::Open(p),
+        AfterDiscard::Quit => crate::file_dialog::AfterSaveAction::Quit,
+    }
+}
+
+fn action_to_after_discard(a: crate::file_dialog::AfterSaveAction) -> AfterDiscard {
+    match a {
+        crate::file_dialog::AfterSaveAction::New => AfterDiscard::New,
+        crate::file_dialog::AfterSaveAction::Open(p) => AfterDiscard::Open(p),
+        crate::file_dialog::AfterSaveAction::Quit => AfterDiscard::Quit,
+    }
+}
+
+#[cfg(target_os = "android")]
+impl App {
+    fn poll_android_events(&mut self, ctx: &egui::Context) {
+        crate::android::wake::register(ctx);
+        for path in crate::android::files::take_opened() {
+            let is_audio = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| tg_audio::read::IMPORT_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)));
+            if is_audio {
+                self.import_audio(vec![path]);
+            } else {
+                self.guard_discard(AfterDiscard::Open(Some(path)));
+            }
+        }
+        if crate::android::platform::take_back() {
+            if !self.dismiss_top_overlay() {
+                crate::android::platform::to_background();
+            }
+        }
+    }
+
+    /// Closes the topmost open modal/floating window on Android Back press.
+    fn dismiss_top_overlay(&mut self) -> bool {
+        if self.confirm.take().is_some() {
+            return true;
+        }
+        if self.tuning_ask.take().is_some() {
+            return true;
+        }
+        if self.dialog.take().is_some() {
+            return true;
+        }
+        if self.chord_editor.take().is_some() {
+            return true;
+        }
+        if self.amp.open {
+            self.amp.open = false;
+            return true;
+        }
+        if self.tuner.open {
+            self.close_tuner();
+            return true;
+        }
+        if self.audio_export.open {
+            self.audio_export.open = false;
+            return true;
+        }
+        if self.print.open {
+            self.print.open = false;
+            return true;
+        }
+        if self.sound_offer {
+            self.sound_offer = false;
+            self.settings.sound_offer_seen = true;
+            return true;
+        }
+        if self.lyrics_panel.open {
+            self.lyrics_panel.open = false;
+            return true;
+        }
+        false
     }
 }
 

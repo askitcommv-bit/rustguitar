@@ -24,7 +24,7 @@ fn install_command() -> Option<String> {
 
 impl App {
     pub(super) fn font_tip(&mut self, ctx: &egui::Context, score: Rect) {
-        if cfg!(windows)
+        if cfg!(any(windows, target_os = "android"))
             || self.settings.music_font_tip_seen
             || !self.score.show_notation
             || crate::fonts::music_complete()

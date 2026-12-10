@@ -195,13 +195,13 @@ impl App {
 
     /// File > Import audio track…
     pub(crate) fn import_audio_dialog(&mut self) {
-        let mut d = rfd::FileDialog::new().set_title("Import audio track").add_filter("Audio", tg_audio::read::IMPORT_EXTENSIONS);
-        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
-            d = d.set_directory(dir);
-        }
-        if let Some(files) = d.pick_files() {
-            self.import_audio(files);
-        }
+        let dir = self.doc.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
+        self.files.pick_files(
+            crate::file_dialog::Purpose::ImportAudio,
+            Some("Import audio track"),
+            &[crate::file_dialog::Filter { name: "Audio", extensions: tg_audio::read::IMPORT_EXTENSIONS }],
+            dir.as_deref(),
+        );
     }
 
     /// Add audio tracks from files (asks for FFmpeg first when needed).
@@ -458,14 +458,16 @@ impl App {
             return;
         };
         let stem = song.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("RustGuitar project", &[PROJECT_EXTENSION])
-            .set_file_name(format!("{stem}.{PROJECT_EXTENSION}"))
-            .set_directory(song.parent().unwrap_or(Path::new(".")))
-            .save_file()
-        else {
-            return;
-        };
+        let dir = song.parent().map(Path::to_path_buf);
+        self.files.save_file(
+            crate::file_dialog::Purpose::SaveProject { song_path: song },
+            &format!("{stem}.{PROJECT_EXTENSION}"),
+            &[crate::file_dialog::Filter { name: "RustGuitar project", extensions: &[PROJECT_EXTENSION] }],
+            dir.as_deref(),
+        );
+    }
+
+    pub(super) fn finish_save_project(&mut self, song: PathBuf, path: PathBuf, target: crate::file_dialog::SaveTarget) {
         let base = path.parent().unwrap_or(Path::new("."));
         let project = Project {
             rustguitar_project: 1,
@@ -476,7 +478,12 @@ impl App {
             .map_err(|e| e.to_string())
             .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()));
         match result {
-            Ok(()) => self.notify(format!("Saved project {}", path.display()), false),
+            Ok(()) => {
+                let msg = format!("Saved project {}", path.display());
+                if !self.files.commit_save(&path, target, msg.clone()) {
+                    self.notify(msg, false);
+                }
+            }
             Err(e) => self.fail("Could not save the project", e),
         }
     }
@@ -637,18 +644,15 @@ impl App {
             }
         }
         if browse {
-            let dialog = rfd::FileDialog::new();
-            let dialog = if cfg!(windows) {
-                dialog.set_title("Where is ffmpeg.exe?").add_filter("ffmpeg", &["exe"])
+            if cfg!(windows) {
+                self.files.pick_file(
+                    crate::file_dialog::Purpose::PickFfmpeg,
+                    Some("Where is ffmpeg.exe?"),
+                    &[crate::file_dialog::Filter { name: "ffmpeg", extensions: &["exe"] }],
+                    None,
+                );
             } else {
-                dialog.set_title("Where is ffmpeg?")
-            };
-            if let Some(p) = dialog.pick_file() {
-                self.settings.ffmpeg_path = Some(p);
-                self.audio.ffmpeg_error = None;
-                if let Some(next) = self.audio.ffmpeg_prompt.take() {
-                    self.continue_after_ffmpeg(next);
-                }
+                self.files.pick_file(crate::file_dialog::Purpose::PickFfmpeg, Some("Where is ffmpeg?"), &[], None);
             }
         }
         if cancel || !open {
@@ -658,6 +662,14 @@ impl App {
                 self.audio.ffmpeg_prompt = None;
                 self.audio.ffmpeg_error = None;
             }
+        }
+    }
+
+    pub(super) fn finish_pick_ffmpeg(&mut self, path: PathBuf) {
+        self.settings.ffmpeg_path = Some(path);
+        self.audio.ffmpeg_error = None;
+        if let Some(next) = self.audio.ffmpeg_prompt.take() {
+            self.continue_after_ffmpeg(next);
         }
     }
 

@@ -31,6 +31,10 @@ pub const SANS: &[FontFile] = &[
     ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "DejaVu Sans", false),
     ("/usr/share/fonts/TTF/DejaVuSans.ttf", "DejaVu Sans", false),
     ("/usr/share/fonts/truetype/DejaVuSans.ttf", "DejaVu Sans", false),
+    // Android system fonts
+    ("/system/fonts/Roboto-Regular.ttf", "Roboto", false),
+    ("/system/fonts/RobotoStatic-Regular.ttf", "Roboto", false),
+    ("/system/fonts/DroidSans.ttf", "Droid Sans", false),
 ];
 pub const BOLD: &[FontFile] = &[
     ("C:/Windows/Fonts/segoeuib.ttf", "Segoe UI", true),
@@ -40,17 +44,22 @@ pub const BOLD: &[FontFile] = &[
     ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf", "DejaVu Sans", true),
     ("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "DejaVu Sans", true),
     ("/usr/share/fonts/truetype/DejaVuSans-Bold.ttf", "DejaVu Sans", true),
+    ("/system/fonts/Roboto-Bold.ttf", "Roboto", true),
+    ("/system/fonts/DroidSans-Bold.ttf", "Droid Sans", true),
 ];
 /// Music symbols (clefs, rests, note parts, accidentals): fonts with the whole Musical
 /// Symbols block, U+1D100–U+1D1FF.
 pub const MUSIC: &[FontFile] = &[
     ("C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", false),
     ("/System/Library/Fonts/Apple Symbols.ttf", "Apple Symbols", false),
-    // Noto Music: Debian/Ubuntu (fonts-noto-core), Arch (noto-fonts), Fedora
+    // Noto Music: Debian/Ubuntu (fonts-noto-core), Arch (noto-fonts), Fedora, Android
     ("/usr/share/fonts/truetype/noto/NotoMusic-Regular.ttf", "Noto Music", false),
     ("/usr/share/fonts/noto/NotoMusic-Regular.ttf", "Noto Music", false),
     ("/usr/share/fonts/google-noto-music-fonts/NotoMusic-Regular.ttf", "Noto Music", false),
     ("/usr/share/fonts/google-noto/NotoMusic-Regular.ttf", "Noto Music", false),
+    ("/system/fonts/NotoMusic-Regular.ttf", "Noto Music", false),
+    ("/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf", "Noto Sans Symbols", false),
+    ("/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf", "Noto Sans Symbols", false),
     // GNU FreeSerif: Debian/Ubuntu (fonts-freefont-ttf), Fedora and Arch (gnu-free-*)
     ("/usr/share/fonts/truetype/freefont/FreeSerif.ttf", "FreeSerif", false),
     ("/usr/share/fonts/gnu-free/FreeSerif.otf", "FreeSerif", false),
@@ -64,6 +73,9 @@ const MUSIC_PARTIAL: &[FontFile] = &[
     ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "DejaVu Sans", false),
     ("/usr/share/fonts/TTF/DejaVuSans.ttf", "DejaVu Sans", false),
     ("/usr/share/fonts/truetype/DejaVuSans.ttf", "DejaVu Sans", false),
+    ("/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf", "Noto Sans Symbols", false),
+    ("/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf", "Noto Sans Symbols", false),
+    ("/system/fonts/Roboto-Regular.ttf", "Roboto", false),
 ];
 
 /// The treble clef: a font that has it has the rest of the Musical Symbols block too.
@@ -126,7 +138,7 @@ fn load(path: PathBuf, index: u32, gdi_name: &'static str, bold: bool, role: Rol
 /// Asks fontconfig for the best font matching `pattern`. Not on Windows, and nothing when
 /// `fc-match` isn't installed.
 fn fontconfig(pattern: &str, role: Role) -> Option<Pick> {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "android")) {
         return None;
     }
     let out = std::process::Command::new("fc-match").args(["--format", "%{file}\n%{index}", pattern]).output().ok()?;

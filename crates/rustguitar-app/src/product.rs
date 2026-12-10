@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// The desktop's name for the app on Linux: the Wayland app_id / X11 WM_CLASS, the
 /// `.desktop` file name and the icon name (`assets/linux/`, `scripts/build-linux.sh`).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "android"), allow(dead_code))]
 pub const APP_ID: &str = "fun.askit.RustGuitar";
 
 /// GitHub `owner/repo` that publishes RustGuitar releases.
@@ -43,8 +43,13 @@ pub const CREDITS_FOOTER: &str = "RustGuitar is free software under the LGPL-2.1
 pub const LICENSE_SHORT: &str = "LGPL";
 
 /// Per-user data folder, the same one eframe keeps the settings in
-/// (`%APPDATA%\RustGuitar\data`, `~/.local/share/rustguitar`).
+/// (`%APPDATA%\RustGuitar\data`, `~/.local/share/rustguitar`, or
+/// `Android/data/fun.askit.rustguitar/files` on Android).
 pub fn data_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(dir) = crate::android::dirs::data_dir() {
+        return dir.to_path_buf();
+    }
     eframe::storage_dir(build_info::NAME).unwrap_or_else(|| std::env::temp_dir().join(build_info::NAME))
 }
 

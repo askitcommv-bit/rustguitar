@@ -203,21 +203,32 @@ impl App {
             self.amp.tracks[ti].cab_ir_path = None;
             changed = true;
         }
-        if load_ir && let Some(path) = rfd::FileDialog::new().add_filter("Cabinet IR (WAV)", &["wav"]).pick_file() {
-            let sr = self.playback.player.sample_rate().unwrap_or(48_000);
-            match load_ir_at_rate(&path, sr) {
-                Ok(ir) => {
-                    self.notify(format!("Loaded cabinet IR: {}", ir.name), false);
-                    self.amp.tracks[ti].cab_ir = Some(ir);
-                    self.amp.tracks[ti].cab_ir_path = Some(path);
-                    self.amp.tracks[ti].settings.cab_enabled = true;
-                    changed = true;
-                }
-                Err(e) => self.fail("Could not load cabinet IR", e),
-            }
+        if load_ir {
+            self.files.pick_file(
+                crate::file_dialog::Purpose::LoadCabIr { track: ti },
+                Some("Load Cabinet IR"),
+                &[crate::file_dialog::Filter { name: "Cabinet IR (WAV)", extensions: &["wav"] }],
+                None,
+            );
         }
         if changed {
             self.sync_amps();
+        }
+    }
+
+    pub(super) fn finish_load_cab_ir(&mut self, track: usize, path: std::path::PathBuf) {
+        self.amp.ensure_len(self.doc.song.tracks.len());
+        let ti = track.min(self.amp.tracks.len().saturating_sub(1));
+        let sr = self.playback.player.sample_rate().unwrap_or(48_000);
+        match load_ir_at_rate(&path, sr) {
+            Ok(ir) => {
+                self.notify(format!("Loaded cabinet IR: {}", ir.name), false);
+                self.amp.tracks[ti].cab_ir = Some(ir);
+                self.amp.tracks[ti].cab_ir_path = Some(path);
+                self.amp.tracks[ti].settings.cab_enabled = true;
+                self.sync_amps();
+            }
+            Err(e) => self.fail("Could not load cabinet IR", e),
         }
     }
 }

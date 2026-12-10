@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "rustguitar"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rustguitar"
 path = "src/main.rs"
@@ -24,12 +28,18 @@ tg-stretch.workspace = true
 rg-services.workspace = true
 log.workspace = true
 # No "links" feature: `links.rs` opens hyperlinks through the OS (the feature pulls in url/idna/ICU, ~0.5 MB).
-eframe = { version = "0.38", default-features = false, features = ["glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "persistence"] }
 egui = "0.38"
-rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 # project files (.rgproj); already compiled for rg-services
 serde_json = "1"
+# Developer screenshots of the app's own frame (see src/snapshot.rs); off in release builds.
+png = { version = "0.18", optional = true }
+
+# Desktop-only dependencies (not available or not needed on Android).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+rfd = "0.18"
 # Plain RUST_LOG module filters only: the default regex, colour and timestamp support adds ~0.7 MB.
 env_logger = { version = "0.11", default-features = false }
 # 2-4x faster parsing, cloning (undo snapshots) and sequence builds than
@@ -37,8 +47,14 @@ env_logger = { version = "0.11", default-features = false }
 mimalloc = { version = "0.1", default-features = false }
 # MIDI input. Already linked through tg-player; named here so the app can open a port.
 midir = "0.11"
-# Developer screenshots of the app's own frame (see src/snapshot.rs); off in release builds.
-png = { version = "0.18", optional = true }
+
+# Android: eframe on NativeActivity, JNI bridge to the Java helpers in `android/java/`.
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "persistence", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
+android_logger = "0.14"
 
 # Printing (printer.rs): the system print dialog and GDI.
 [target.'cfg(windows)'.dependencies]

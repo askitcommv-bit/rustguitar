@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RustGuitar on Android: full RustGuitar app (egui/eframe on NativeActivity).
+     versionCode, versionName, minSdk and targetSdk are set by scripts/package-android.ps1. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="fun.askit.rustguitar">
+
+    <!-- egui renders through OpenGL ES 3 (glow). -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <!-- Microphone is optional (only used by the built-in instrument tuner). -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Network: downloading SoundFonts (GeneralUser GS etc.), update checks, support wall. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Microphone: built-in instrument tuner (requested at runtime when Tuner is opened). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <application
+        android:label="RustGuitar"
+        android:icon="@mipmap/ic_launcher"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:allowBackup="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <!-- RustGuitarActivity extends NativeActivity, adding SAF file dialogs, Back button
+             routing, incoming file intents, WindowInsets reporting, and mic permission prompts.
+             configChanges prevents Activity recreation on rotation or keyboard changes. -->
+        <activity
+            android:name="fun.askit.rustguitar.RustGuitarActivity"
+            android:label="RustGuitar"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:enableOnBackInvokedCallback="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="rustguitar" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Open tablature & MIDI files directly from Files / Downloads / browsers. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="audio/midi" />
+                <data android:mimeType="audio/x-midi" />
+                <data android:mimeType="application/x-tuxguitar" />
+                <data android:mimeType="application/x-gtp" />
+                <data android:mimeType="application/x-ptb" />
+                <data android:mimeType="application/vnd.recordare.musicxml" />
+                <data android:mimeType="application/vnd.recordare.musicxml+xml" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.gp" />
+                <data android:pathPattern=".*\\.gp3" />
+                <data android:pathPattern=".*\\.gp4" />
+                <data android:pathPattern=".*\\.gp5" />
+                <data android:pathPattern=".*\\.gpx" />
+                <data android:pathPattern=".*\\.tg" />
+                <data android:pathPattern=".*\\.ptb" />
+                <data android:pathPattern=".*\\.tef" />
+                <data android:pathPattern=".*\\.mid" />
+                <data android:pathPattern=".*\\.midi" />
+                <data android:pathPattern=".*\\.musicxml" />
+                <data android:pathPattern=".*\\.mxl" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -20,13 +20,15 @@ impl App {
         let mut download = false;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("rg_sound_offer")).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(460.0_f32.min(ctx.content_rect().width() - 32.0).max(240.0));
             ui.label(RichText::new("No instrument sounds yet").size(16.0).strong().color(t.text));
             ui.add_space(4.0);
             ui.label(
-                RichText::new(
-                    "This computer has no built-in MIDI synthesizer. Windows plays through Microsoft GS Wavetable; here a SoundFont is needed before a song can be heard.",
-                )
+                RichText::new(if cfg!(target_os = "android") {
+                    "Android has no built-in MIDI synthesizer. Download a free SoundFont below to hear your tabs play with real instruments."
+                } else {
+                    "This computer has no built-in MIDI synthesizer. Windows plays through Microsoft GS Wavetable; here a SoundFont is needed before a song can be heard."
+                })
                 .color(t.text_muted),
             );
             ui.add_space(8.0);

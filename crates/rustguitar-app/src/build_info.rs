@@ -29,6 +29,7 @@ pub fn label() -> String {
 
 /// The window/taskbar icon as raw 128×128 RGBA (drawn by `tools/make-icon`), so startup needs
 /// no image decoder. Explorer's icon is linked into the exe by `build.rs`.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn window_icon() -> egui::IconData {
     egui::IconData { rgba: include_bytes!("../../../assets/icon/icon-128.rgba").to_vec(), width: 128, height: 128 }
 }
