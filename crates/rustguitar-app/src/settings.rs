@@ -31,6 +31,8 @@ pub struct Settings {
     pub show_fretboard: bool,
     /// The edit panel (durations, effects...) on the left.
     pub show_inspector: bool,
+    /// The track list & mixer panel at the bottom.
+    pub show_tracks: bool,
     pub trainer: TrainerSettings,
     /// Stack all tracks in the score view instead of showing only the current one.
     pub multi_track: bool,
@@ -41,6 +43,7 @@ pub struct Settings {
     pub count_in: bool,
     pub follow: bool,
     pub master_volume: f32,
+    pub master_muted: bool,
     pub recent: Vec<PathBuf>,
     pub print: crate::print_window::PrintPrefs,
     pub tuner: crate::app::TunerPrefs,
@@ -76,6 +79,7 @@ impl Default for Settings {
             horizontal_follow: Default::default(),
             show_fretboard: true,
             show_inspector: true,
+            show_tracks: true,
             trainer: TrainerSettings::default(),
             multi_track: false,
             dark: false,
@@ -84,6 +88,7 @@ impl Default for Settings {
             count_in: false,
             follow: true,
             master_volume: 0.6,
+            master_muted: false,
             recent: Vec::new(),
             print: Default::default(),
             tuner: Default::default(),

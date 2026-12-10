@@ -145,8 +145,7 @@ fn write_track(out: &mut String, song: &Song, ti: usize, track: &Track) {
         });
         if has_top {
             let mut top = " ".repeat(label_w);
-            for m_idx in start_m..end_m {
-                let m = &track.measures[m_idx];
+            for (m_idx, m) in track.measures.iter().enumerate().take(end_m).skip(start_m) {
                 let m_end = song.headers.get(m_idx).map(|h| h.end()).unwrap_or(0);
                 top.push_str("  ");
                 for bi in 0..m.beats.len() {
@@ -167,8 +166,7 @@ fn write_track(out: &mut String, song: &Song, ti: usize, track: &Track) {
         for (si, label) in labels.iter().enumerate() {
             let s_num = (si + 1) as u8;
             let _ = write!(out, "{label:<label_w$}");
-            for m_idx in start_m..end_m {
-                let m = &track.measures[m_idx];
+            for (m_idx, m) in track.measures.iter().enumerate().take(end_m).skip(start_m) {
                 let m_end = song.headers.get(m_idx).map(|h| h.end()).unwrap_or(0);
                 out.push_str("|-");
                 for bi in 0..m.beats.len() {

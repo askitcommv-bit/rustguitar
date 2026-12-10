@@ -200,7 +200,7 @@ impl App {
             && settings.soundfont.is_none()
             && settings.midi_port.is_none()
             && tg_player::system_synth_port().is_none();
-        playback.player.set_master_volume(settings.master_volume);
+        playback.player.set_master_volume(if settings.master_muted { 0.0 } else { settings.master_volume });
 
         if settings.layout_maps.drums.is_empty() {
             settings.layout_maps.drums = std::mem::take(&mut settings.drum_map);
@@ -602,6 +602,11 @@ impl App {
         self.playback.stop();
         // the view follows the playhead back to where playback starts
         self.score.reveal_caret();
+    }
+
+    pub(super) fn apply_master_volume(&mut self) {
+        let vol = if self.settings.master_muted { 0.0 } else { self.settings.master_volume };
+        self.playback.player.set_master_volume(vol);
     }
 
     // -------------------------------------------------------------- editing
@@ -1704,22 +1709,26 @@ impl eframe::App for App {
         let play = if self.playback.is_playing() { self.playback.score_position(&song) } else { None };
         let mut actions = Vec::new();
 
-        let hovered_measure = egui::Panel::bottom("tracks")
-            .resizable(true)
-            .default_size(140.0)
-            .min_size(64.0)
-            .frame(bar(12, 8))
-            .show(ui, |ui| {
-                let view = panels::TrackListView {
-                    selected: self.editor.caret.track,
-                    caret_measure: self.editor.caret.measure,
-                    playing_measure: play.map(|p| p.0),
-                    hidden: self.score.hidden.clone(),
-                    audio: self.audio_rows(&song),
-                };
-                panels::tracks(ui, &song, &view, &mut actions)
-            })
-            .inner;
+        let hovered_measure = if self.settings.show_tracks {
+            egui::Panel::bottom("tracks")
+                .resizable(true)
+                .default_size(140.0)
+                .min_size(64.0)
+                .frame(bar(12, 8))
+                .show(ui, |ui| {
+                    let view = panels::TrackListView {
+                        selected: self.editor.caret.track,
+                        caret_measure: self.editor.caret.measure,
+                        playing_measure: play.map(|p| p.0),
+                        hidden: self.score.hidden.clone(),
+                        audio: self.audio_rows(&song),
+                    };
+                    panels::tracks(ui, &song, &view, &mut actions)
+                })
+                .inner
+        } else {
+            None
+        };
         self.score.measure_preview(&ctx, &song, self.doc.revision, hovered_measure, self.settings.dark);
         if self.mapping.is_some() {
             let h = self.mapping_panel_height();

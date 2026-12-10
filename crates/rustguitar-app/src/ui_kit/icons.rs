@@ -23,7 +23,8 @@ pub enum Icon {
     Fretboard,
     /// Piano keyboard (the instrument panel's keys view).
     Keys,
-    Sidebar,
+    /// Consolidated workspace panels layout icon (left sidebar + bottom dock).
+    Panels,
     Sun,
     Moon,
     Plus,
@@ -32,6 +33,7 @@ pub enum Icon {
     StrumUp,
     StrumDown,
     Speaker,
+    SpeakerMuted,
     Pick,
     Heart,
     /// Speed trainer: rising steps with an arrow.
@@ -137,9 +139,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
             rrect(6.8, 3.0, 9.2, 9.0, 0.3);
         }
-        Icon::Sidebar => {
-            line(&[(2.0, 3.0), (14.0, 3.0), (14.0, 13.0), (2.0, 13.0), (2.0, 3.0)]);
-            rrect(2.0, 3.0, 6.5, 13.0, 0.5);
+        Icon::Panels => {
+            line(&[(2.0, 2.5), (14.0, 2.5), (14.0, 13.5), (2.0, 13.5), (2.0, 2.5)]);
+            line(&[(6.0, 2.5), (6.0, 13.5)]);
+            line(&[(6.0, 9.5), (14.0, 9.5)]);
         }
         Icon::Sun => {
             painter.circle_filled(p(8.0, 8.0), 3.0 * s, color);
@@ -191,6 +194,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             fill(&[(2.0, 6.0), (5.0, 6.0), (9.0, 2.5), (9.0, 13.5), (5.0, 10.0), (2.0, 10.0)]);
             painter.add(Shape::line(arc(p(9.0, 8.0), 3.5 * s, -0.9, 0.9), st));
             painter.add(Shape::line(arc(p(9.0, 8.0), 6.0 * s, -0.9, 0.9), st));
+        }
+        Icon::SpeakerMuted => {
+            fill(&[(2.0, 6.0), (5.0, 6.0), (9.0, 2.5), (9.0, 13.5), (5.0, 10.0), (2.0, 10.0)]);
+            line(&[(11.0, 5.5), (15.0, 10.5)]);
+            line(&[(15.0, 5.5), (11.0, 10.5)]);
         }
         Icon::Trainer => {
             line(&[(1.5, 13.5), (5.0, 13.5), (5.0, 10.0), (8.5, 10.0), (8.5, 6.5), (12.0, 6.5)]);

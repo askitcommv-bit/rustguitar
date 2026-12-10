@@ -207,7 +207,7 @@ impl AudioState {
         while let Ok(c) = self.synth_rx.pop() {
             match c {
                 SynthCommand::Install(mut s) => {
-                    s.set_master_volume(self.master_volume);
+                    s.set_master_volume(1.0);
                     let old = self.synth.replace(s);
                     self.shared.ready.store(true, Ordering::Release);
                     let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: old, amps: None, audio: None });
@@ -216,7 +216,7 @@ impl AudioState {
                 }
                 SynthCommand::SetAmps(mut rack) => {
                     for bus in &mut rack.buses {
-                        bus.synth.set_master_volume(self.master_volume);
+                        bus.synth.set_master_volume(1.0);
                     }
                     let old = self.amps.replace(rack);
                     let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: None, amps: old, audio: None });
@@ -224,15 +224,7 @@ impl AudioState {
                     self.engine.apply(crate::command::Command::Seek(pos), &mut |_, m| chased_msgs.push(m));
                 }
                 SynthCommand::MasterVolume(v) => {
-                    self.master_volume = v;
-                    if let Some(s) = self.synth.as_mut() {
-                        s.set_master_volume(v);
-                    }
-                    if let Some(rack) = self.amps.as_mut() {
-                        for bus in &mut rack.buses {
-                            bus.synth.set_master_volume(v);
-                        }
-                    }
+                    self.master_volume = v.clamp(0.0, 1.5);
                 }
             }
         }
@@ -348,8 +340,9 @@ impl AudioState {
             self.mixer.mix(&mut self.left[..frames], &mut self.right[..frames], sr, block_pos, speed, audible);
         }
         let ch = self.channels;
+        let master = self.master_volume;
         for f in 0..frames {
-            let (l, r) = (self.left[f], self.right[f]);
+            let (l, r) = (self.left[f] * master, self.right[f] * master);
             let base = f * ch;
             if ch == 1 {
                 write(base, (l + r) * 0.5);

@@ -403,6 +403,6 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 
 TuxGuitar has about 268k lines of Java. These parts are not in RustGuitar yet:
 
-* Plugins, translations, and the Android app.
+* Plugins and UI translations.
 
 License: LGPL-2.1-or-later, same as TuxGuitar.

@@ -350,7 +350,13 @@ impl App {
             );
         }
         if ui.add(egui::Slider::new(&mut self.settings.master_volume, 0.0..=1.0).text("Volume")).changed() {
-            self.playback.player.set_master_volume(self.settings.master_volume);
+            if self.settings.master_muted && self.settings.master_volume > 0.0 {
+                self.settings.master_muted = false;
+            }
+            self.apply_master_volume();
+        }
+        if ui.checkbox(&mut self.settings.master_muted, "Mute app").changed() {
+            self.apply_master_volume();
         }
         if item(ui, "All notes off (panic)", "") {
             self.playback.player.panic();
@@ -421,6 +427,7 @@ impl App {
         ui.separator();
         ui.checkbox(&mut self.settings.show_inspector, "Edit panel");
         ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys / drums)");
+        ui.checkbox(&mut self.settings.show_tracks, "Tracks panel");
         ui.checkbox(&mut self.score.follow, "Follow playback");
         ui.horizontal(|ui| {
             ui.label("Zoom");
@@ -449,7 +456,7 @@ impl App {
         let sf = self.settings.soundfont.clone();
         let port = self.settings.midi_port.clone();
         self.playback.open_output(sf, port);
-        self.playback.player.set_master_volume(self.settings.master_volume);
+        self.apply_master_volume();
         self.playback.update_tracks(&self.doc.song);
         // audio tracks are decoded at the output's rate
         self.redecode_audio_if_rate_changed();

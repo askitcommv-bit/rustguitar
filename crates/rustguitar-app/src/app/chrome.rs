@@ -179,17 +179,117 @@ impl App {
             crate::ui_kit::set_dark(ui.ctx(), dark);
         }
         widgets::divider(ui);
-        widgets::icon_toggle(
-            ui,
-            &mut self.settings.show_fretboard,
-            Icon::Fretboard,
-            "Instrument panel (guitar neck, piano keys or drum pads)",
-        );
-        widgets::icon_toggle(ui, &mut self.settings.show_inspector, Icon::Sidebar, "Edit panel");
+        self.volume_button(ui);
+        self.panels_button(ui);
         widgets::divider(ui);
         widgets::icon_toggle(ui, &mut self.score.multi_track, Icon::Tracks, "All tracks (multi-track view)");
         widgets::icon_toggle(ui, &mut self.score.show_tab, Icon::Tab, "Tablature");
         widgets::icon_toggle(ui, &mut self.score.show_notation, Icon::Notation, "Standard notation");
+    }
+
+    /// Consolidated panels & on-screen tools menu.
+    fn panels_button(&mut self, ui: &mut Ui) {
+        let any_panel = self.settings.show_inspector
+            || self.settings.show_fretboard
+            || self.settings.show_tracks
+            || self.amp.open
+            || self.tuner.open
+            || self.lyrics_panel.open;
+        let r = widgets::icon_state_button(ui, Icon::Panels, any_panel, "Panels (choose what is shown on screen)");
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(215.0);
+            widgets::section(ui, "Panels");
+            ui.checkbox(&mut self.settings.show_inspector, "Edit panel");
+            ui.checkbox(&mut self.settings.show_fretboard, "Instrument panel (neck / keys)");
+            ui.checkbox(&mut self.settings.show_tracks, "Tracks panel");
+
+            ui.separator();
+            widgets::section(ui, "Tools");
+            let mut amp_open = self.amp.open;
+            if ui.checkbox(&mut amp_open, "Amp & tone").changed() {
+                if amp_open {
+                    self.open_amp_window();
+                } else {
+                    self.amp.open = false;
+                }
+            }
+            let mut tuner_open = self.tuner.open;
+            if ui.checkbox(&mut tuner_open, "Tuner (Ctrl+T)").changed() {
+                self.toggle_tuner();
+            }
+            let mut lyrics_open = self.lyrics_panel.open;
+            if ui.checkbox(&mut lyrics_open, "Lyrics panel (Shift+Y)").changed() {
+                if lyrics_open {
+                    self.open_lyrics_panel();
+                } else {
+                    self.lyrics_panel.open = false;
+                }
+            }
+
+            ui.separator();
+            widgets::section(ui, "Score");
+            ui.checkbox(&mut self.score.show_notation, "Standard notation");
+            ui.checkbox(&mut self.score.show_tab, "Tablature");
+            ui.checkbox(&mut self.score.show_lyrics, "Lyrics in score");
+            ui.checkbox(&mut self.score.chord_diagrams, "Chord diagrams");
+            ui.checkbox(&mut self.score.multi_track, "All tracks (multi-track)");
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Focus score").on_hover_text("Hide Edit, Instrument and Tracks panels").clicked() {
+                    self.settings.show_inspector = false;
+                    self.settings.show_fretboard = false;
+                    self.settings.show_tracks = false;
+                }
+                if ui.button("Show default").on_hover_text("Show Edit, Instrument and Tracks panels").clicked() {
+                    self.settings.show_inspector = true;
+                    self.settings.show_fretboard = true;
+                    self.settings.show_tracks = true;
+                }
+            });
+        });
+    }
+
+    /// Global master volume & mute control. Left-click opens the volume slider and mute toggle;
+    /// right-click (or middle-click) toggles mute immediately.
+    fn volume_button(&mut self, ui: &mut Ui) {
+        let muted = self.settings.master_muted || self.settings.master_volume <= 0.001;
+        let icon = if muted { Icon::SpeakerMuted } else { Icon::Speaker };
+        let tip = if self.settings.master_muted {
+            "App muted — click for volume, right-click to unmute".to_string()
+        } else {
+            format!("Master volume {:.0}% — click for volume, right-click to mute", self.settings.master_volume * 100.0)
+        };
+        let r = widgets::icon_state_button(ui, icon, self.settings.master_muted, &tip);
+        if r.secondary_clicked() || r.middle_clicked() {
+            self.settings.master_muted = !self.settings.master_muted;
+            self.apply_master_volume();
+        }
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(210.0);
+            widgets::section(ui, "Master volume");
+            let mut pct = self.settings.master_volume * 100.0;
+            if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).step_by(1.0).suffix("%")).changed() {
+                self.settings.master_volume = (pct / 100.0).clamp(0.0, 1.0);
+                if self.settings.master_muted && self.settings.master_volume > 0.0 {
+                    self.settings.master_muted = false;
+                }
+                self.apply_master_volume();
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let mute_label = if self.settings.master_muted { "Unmute app" } else { "Mute app" };
+                if ui.selectable_label(self.settings.master_muted, mute_label).clicked() {
+                    self.settings.master_muted = !self.settings.master_muted;
+                    self.apply_master_volume();
+                }
+                if ui.button("Reset (60%)").clicked() {
+                    self.settings.master_volume = 0.6;
+                    self.settings.master_muted = false;
+                    self.apply_master_volume();
+                }
+            });
+        });
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
@@ -236,9 +336,11 @@ impl App {
                         ui.add(egui::Spinner::new().size(12.0));
                     }
                     Status::Ready(s) => {
-                        ui.label(muted(s.to_string()));
+                        let label = if self.settings.master_muted { format!("{s} (Muted)") } else { s.to_string() };
+                        ui.label(muted(label));
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        icons::paint(ui.painter(), r, Icon::Speaker, t.text_muted);
+                        let icon = if self.settings.master_muted { Icon::SpeakerMuted } else { Icon::Speaker };
+                        icons::paint(ui.painter(), r, icon, if self.settings.master_muted { t.accent } else { t.text_muted });
                     }
                     Status::Error(s) => {
                         ui.label(RichText::new(s).size(12.0).color(t.danger));

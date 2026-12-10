@@ -216,6 +216,7 @@ impl App {
             self.add_audio_track(rec);
         }
         self.audio.reveal = true;
+        self.settings.show_tracks = true;
         self.remember_audio();
     }
 
