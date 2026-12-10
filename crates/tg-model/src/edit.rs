@@ -39,17 +39,17 @@ pub struct BeatRef {
 
 /// Beat-level attributes that travel with a voice-0 entry when re-timing.
 #[derive(Clone, Debug, PartialEq)]
-struct Entry {
-    voice: Voice,
-    attrs: Option<BeatAttrs>,
+pub(crate) struct Entry {
+    pub(crate) voice: Voice,
+    pub(crate) attrs: Option<BeatAttrs>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct BeatAttrs {
-    stroke: crate::song::Stroke,
-    pick_stroke: crate::song::PickStroke,
-    chord: Option<crate::song::Chord>,
-    text: Option<String>,
+pub(crate) struct BeatAttrs {
+    pub(crate) stroke: crate::song::Stroke,
+    pub(crate) pick_stroke: crate::song::PickStroke,
+    pub(crate) chord: Option<crate::song::Chord>,
+    pub(crate) text: Option<String>,
 }
 
 impl BeatAttrs {
@@ -339,7 +339,8 @@ impl Song {
             return;
         }
         let Some(v) = self.beat_mut(first.at).and_then(|b| b.voices.get_mut(voice_i)) else { return };
-        let mut notes: Vec<Note> = originals.iter().filter(|n| !assigned.iter().any(|(_, from, _, _)| n.string == *from)).cloned().collect();
+        let mut notes: Vec<Note> =
+            originals.iter().filter(|n| !assigned.iter().any(|(_, from, _, _)| n.string == *from)).cloned().collect();
         for &(i, from, to, fret) in &assigned {
             if let Some(mut n) = originals.iter().find(|n| n.string == from).cloned() {
                 n.string = to;
@@ -363,12 +364,7 @@ impl Song {
         let strings = new.strings.clone();
         let offset = new.offset;
         let max_fret = new.max_fret;
-        let neck = Track {
-            strings,
-            offset,
-            max_fret,
-            ..Track::new("", 0, &[])
-        };
+        let neck = Track { strings, offset, max_fret, ..Track::new("", 0, &[]) };
         let measures = old.measures.len().min(self.tracks[track].measures.len());
         for mi in 0..measures {
             let beats = old.measures[mi].beats.len().min(self.tracks[track].measures[mi].beats.len());
@@ -526,18 +522,44 @@ pub enum Clip {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BeatClip {
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeasureClip {
-    measures: Vec<ClipMeasure>,
+    pub(crate) measures: Vec<ClipMeasure>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ClipMeasure {
-    time_signature: crate::time::TimeSignature,
-    voices: [Vec<Entry>; 2],
+pub(crate) struct ClipMeasure {
+    pub(crate) header: crate::song::MeasureHeader,
+    pub(crate) voices: [Vec<Entry>; 2],
+}
+
+/// How measures in a clip are pasted (TuxGuitar Paste-Special modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PasteMode {
+    /// Overwrite existing measures from the caret (appending past the song end).
+    #[default]
+    Replace,
+    /// Insert new measures before the caret across all tracks so nothing is overwritten.
+    Insert,
+}
+
+/// Options for [`Song::paste_clip_with`] (Paste Special).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PasteOptions {
+    pub mode: PasteMode,
+    /// Copy shared measure headers (time signature, tempo, repeats, markers).
+    pub copy_headers: bool,
+    /// Repeat the pasted content this many times (clamped to 1..=64).
+    pub repeat_count: usize,
+}
+
+impl Default for PasteOptions {
+    fn default() -> Self {
+        PasteOptions { mode: PasteMode::Replace, copy_headers: false, repeat_count: 1 }
+    }
 }
 
 impl Clip {
@@ -551,6 +573,16 @@ impl Clip {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Encode this clip as self-contained text for the system clipboard.
+    pub fn encode_text(&self) -> String {
+        crate::clip_codec::encode_clip(self)
+    }
+
+    /// Decode a clip previously produced by [`Clip::encode_text`].
+    pub fn decode_text(text: &str) -> Option<Clip> {
+        crate::clip_codec::decode_clip(text)
     }
 
     /// Pasted content never starts tied to whatever precedes the paste point.
@@ -605,7 +637,11 @@ impl Song {
             Span::Measures { first, last } => {
                 let last = last.min(self.headers.len().checked_sub(1)?);
                 let measures: Vec<ClipMeasure> = (first..=last)
-                    .map(|mi| ClipMeasure { time_signature: self.headers[mi].time_signature, voices: decompose(&t.measures[mi]) })
+                    .map(|mi| {
+                        let mut header = self.headers[mi].clone();
+                        header.start = 0;
+                        ClipMeasure { header, voices: decompose(&t.measures[mi]) }
+                    })
                     .collect();
                 (!measures.is_empty()).then_some(Clip::Measures(MeasureClip { measures }))
             }
@@ -657,37 +693,79 @@ impl Song {
     /// beat clip). Returns the tick where the pasted content starts, or
     /// `None` if nothing was pasted.
     pub fn paste_clip(&mut self, at: BeatRef, voice: usize, clip: &Clip) -> Option<Tick> {
+        self.paste_clip_with(at, voice, clip, PasteOptions::default())
+    }
+
+    /// Paste a clip with [`PasteOptions`] (Replace vs. Insert measures, copy
+    /// shared measure headers, and repeat count).
+    pub fn paste_clip_with(&mut self, at: BeatRef, voice: usize, clip: &Clip, opts: PasteOptions) -> Option<Tick> {
         let strings = self.tracks.get(at.track)?.strings.len() as u8;
+        let repeats = opts.repeat_count.clamp(1, 64);
         match clip {
             Clip::Beats(c) => {
-                let mut entries = c.entries.clone();
-                fit_strings(&mut entries, strings);
-                Clip::untie_start(&mut entries);
-                if voice > 0 {
-                    // beat attributes (chords, text, strokes) belong to voice 1
-                    entries.iter_mut().for_each(|e| e.attrs = None);
+                let mut entries = Vec::with_capacity(c.entries.len() * repeats);
+                for rep in 0..repeats {
+                    let mut chunk = c.entries.clone();
+                    fit_strings(&mut chunk, strings);
+                    if rep == 0 {
+                        Clip::untie_start(&mut chunk);
+                    }
+                    if voice > 0 {
+                        // beat attributes (chords, text, strokes) belong to voice 1
+                        chunk.iter_mut().for_each(|e| e.attrs = None);
+                    }
+                    entries.extend(chunk);
                 }
                 self.insert_entries(at, voice.min(1), entries)
             }
             Clip::Measures(c) => {
-                if at.measure >= self.headers.len() {
+                if at.measure >= self.headers.len() || c.measures.is_empty() {
                     return None;
                 }
-                for (k, cm) in c.measures.iter().enumerate() {
-                    let mi = at.measure + k;
-                    if mi >= self.headers.len() {
-                        self.append_measure_with(cm.time_signature);
+                let total = c.measures.len() * repeats;
+                if opts.mode == PasteMode::Insert {
+                    for _ in 0..total {
+                        self.insert_measure(at.measure);
                     }
-                    let mut voices = cm.voices.clone();
-                    for list in &mut voices {
-                        fit_strings(list, strings);
-                        if k == 0 {
-                            Clip::untie_start(list);
+                }
+                let mut headers_changed = false;
+                for rep in 0..repeats {
+                    for (k, cm) in c.measures.iter().enumerate() {
+                        let mi = at.measure + rep * c.measures.len() + k;
+                        if mi >= self.headers.len() {
+                            self.append_measure_with(cm.header.time_signature);
+                        }
+                        if opts.copy_headers {
+                            let old_ts = self.headers[mi].time_signature;
+                            let start = self.headers[mi].start;
+                            self.headers[mi] = cm.header.clone();
+                            self.headers[mi].start = start;
+                            if self.headers[mi].time_signature != old_ts {
+                                headers_changed = true;
+                            }
+                        }
+                        let mut voices = cm.voices.clone();
+                        for list in &mut voices {
+                            fit_strings(list, strings);
+                            if rep == 0 && k == 0 {
+                                Clip::untie_start(list);
+                            }
+                        }
+                        let (start, length) = (self.headers[mi].start, self.headers[mi].length());
+                        // A clip measure longer than its target is cut at the barline.
+                        compose(&mut self.tracks[at.track].measures[mi], start, length, voices);
+                    }
+                }
+                if headers_changed {
+                    self.update_starts();
+                    // Re-fit any other tracks whose measure length changed with the header's time signature.
+                    for mi in at.measure..(at.measure + total).min(self.headers.len()) {
+                        let (start, length) = (self.headers[mi].start, self.headers[mi].length());
+                        for ti in 0..self.tracks.len() {
+                            let voices = decompose(&self.tracks[ti].measures[mi]);
+                            compose(&mut self.tracks[ti].measures[mi], start, length, voices);
                         }
                     }
-                    let (start, length) = (self.headers[mi].start, self.headers[mi].length());
-                    // A clip measure longer than its target is cut at the barline.
-                    compose(&mut self.tracks[at.track].measures[mi], start, length, voices);
                 }
                 Some(self.headers[at.measure].start)
             }
@@ -1168,5 +1246,49 @@ mod tests {
         assert!(song.copy_range(0, Span::Beats { voice: 1, from: 0, to: WHOLE }).is_none(), "voice 2 unused");
         assert!(song.copy_range(3, beats(0, 0)).is_none(), "no such track");
         assert!(song.copy_range(0, Span::Measures { first: 4, last: 6 }).is_none());
+    }
+
+    #[test]
+    fn clip_text_codec_round_trips_beats_and_measures() {
+        let mut song = numbered(2);
+        song.headers[0].tempo = Tempo::quarter(145.0);
+        song.headers[0].repeat_open = true;
+        song.headers[0].marker = Some(crate::song::Marker { title: "Chorus A".into(), color: crate::song::Color::RED });
+        let n = &mut song.tracks[0].measures[0].beats[0].voices[0].notes[0];
+        n.effect.vibrato = true;
+        n.effect.bend = Some(crate::effects::Bend::full());
+        song.tracks[0].measures[0].beats[0].text = Some("let ring!".into());
+        song.tracks[0].measures[0].beats[0].chord =
+            Some(Chord { name: "Em".into(), first_fret: 1, strings: vec![Some(0), Some(0), Some(0), Some(2), Some(2), Some(0)] });
+
+        let beat_clip = song.copy_range(0, beats(0, 1)).unwrap();
+        let encoded = beat_clip.encode_text();
+        assert_eq!(Clip::decode_text(&encoded), Some(beat_clip));
+
+        let measure_clip = song.copy_range(0, Span::Measures { first: 0, last: 1 }).unwrap();
+        let encoded_m = measure_clip.encode_text();
+        assert_eq!(Clip::decode_text(&encoded_m), Some(measure_clip));
+
+        assert!(Clip::decode_text("plain text from another app").is_none());
+        assert!(Clip::decode_text("RUSTGUITAR-CLIP-1\nGARBAGE").is_none());
+    }
+
+    #[test]
+    fn paste_special_insert_headers_and_repeat() {
+        let mut song = numbered(2);
+        song.headers[0].tempo = Tempo::quarter(160.0);
+        song.headers[0].marker = Some(crate::song::Marker { title: "Riff".into(), color: crate::song::Color::RED });
+        let clip = song.copy_range(0, Span::Measures { first: 0, last: 0 }).unwrap();
+
+        let opts = PasteOptions { mode: PasteMode::Insert, copy_headers: true, repeat_count: 2 };
+        song.paste_clip_with(at(0, 1), 0, &clip, opts);
+        assert_consistent(&song);
+        assert_eq!(song.measure_count(), 4, "inserted 2 measures before bar 1");
+        assert_eq!(song.headers[1].tempo.value, 160.0);
+        assert_eq!(song.headers[2].tempo.value, 160.0);
+        assert_eq!(song.headers[1].marker.as_ref().unwrap().title, "Riff");
+        assert_eq!(frets(&song, 0, 1), vec![Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(frets(&song, 0, 2), vec![Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(frets(&song, 0, 3), vec![Some(4), Some(5), Some(6), Some(7)], "original bar 1 shifted to bar 3");
     }
 }

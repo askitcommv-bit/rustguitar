@@ -651,3 +651,157 @@ fn written_file_layout() {
     assert!(xml.contains("<alternative>9</alternative>"));
     assert!(xml.contains("line 1&#13;\nline 2"));
 }
+
+fn push_u8_utf16(buf: &mut Vec<u8>, s: &str) {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    buf.push(units.len() as u8);
+    for u in units {
+        buf.extend_from_slice(&u.to_be_bytes());
+    }
+}
+
+fn push_i32_utf16(buf: &mut Vec<u8>, s: &str) {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    buf.extend_from_slice(&(units.len() as i32).to_be_bytes());
+    for u in units {
+        buf.extend_from_slice(&u.to_be_bytes());
+    }
+}
+
+fn build_legacy_v15_sample() -> Vec<u8> {
+    let mut b = Vec::new();
+    push_u8_utf16(&mut b, "TuxGuitar File Format - 1.5");
+    push_u8_utf16(&mut b, "Legacy Riff");
+    push_u8_utf16(&mut b, "Old Band");
+    push_u8_utf16(&mut b, "Tape 1");
+    push_u8_utf16(&mut b, "Author");
+    push_u8_utf16(&mut b, "2012");
+    push_u8_utf16(&mut b, "CC");
+    push_u8_utf16(&mut b, "Writer");
+    push_u8_utf16(&mut b, "Tabber");
+    push_i32_utf16(&mut b, "Line 1\nLine 2");
+
+    // 1 shared channel
+    b.push(1);
+    b.extend_from_slice(&1i16.to_be_bytes()); // id
+    b.extend_from_slice(&[0, 29, 110, 64, 10, 20, 0, 0]); // bank, program(29=overdriven), vol, bal, ch, rev, ph, tr
+    push_u8_utf16(&mut b, "Lead");
+    b.extend_from_slice(&0i16.to_be_bytes()); // 0 channel params
+
+    // 1 measure header: 4/4, 140 BPM, repeat open, marker
+    b.extend_from_slice(&1i16.to_be_bytes());
+    b.push(0x01 | 0x02 | 0x04 | 0x20);
+    b.push(4); // numerator
+    b.push(0); // denom duration flags
+    b.push(4); // denom value = quarter
+    b.extend_from_slice(&140i16.to_be_bytes()); // tempo
+    push_u8_utf16(&mut b, "Intro");
+    b.extend_from_slice(&[200, 50, 10]); // marker RGB
+
+    // 1 track
+    b.push(1);
+    b.push(0x04); // TRACK_LYRICS
+    push_u8_utf16(&mut b, "Guitar 1");
+    b.extend_from_slice(&1i16.to_be_bytes()); // channel_id
+
+    // Measure 0: clef + key sig (2 sharps)
+    b.push(0x01 | 0x02);
+    // Single beat: voice 0 present + voice 0 changes + text
+    b.push(0x10 | 0x20 | 0x08);
+    // Voice 0 flags: has notes + next duration
+    b.push(0x01 | 0x02);
+    // Duration: quarter (value=4)
+    b.push(0);
+    b.push(4);
+    // Note: has velocity + effect (vibrato + palm mute + let ring)
+    b.push(0x08 | 0x04);
+    b.push(7); // fret 7
+    b.push(3); // string 3
+    b.push(100); // velocity
+    // 24-bit effect header: VIBRATO (0x40) | PALM_MUTE (0x2000) | LET_RING (0x80000)
+    let eff: u32 = 0x00_0040 | 0x00_2000 | 0x08_0000;
+    b.push(((eff >> 16) & 0xFF) as u8);
+    b.push(((eff >> 8) & 0xFF) as u8);
+    b.push((eff & 0xFF) as u8);
+    // Beat text
+    push_u8_utf16(&mut b, "palm");
+    // Clef = Treble(1), KeySignature = 2 (D major / 2 sharps)
+    b.push(1);
+    b.push(2);
+
+    // 6 strings standard tuning
+    b.push(6);
+    b.extend_from_slice(&[64, 59, 55, 50, 45, 40]);
+    b.push(24); // offset = -24 + 24 = 0
+    b.extend_from_slice(&[255, 0, 0]); // color
+    // Lyrics
+    b.extend_from_slice(&1i16.to_be_bytes());
+    push_i32_utf16(&mut b, "la la");
+    b
+}
+
+#[test]
+fn legacy_v15_binary_reads_cleanly_and_truncations_never_panic() {
+    let bytes = build_legacy_v15_sample();
+    assert!(is_tg(&bytes));
+    let song = read(&bytes).expect("read legacy v1.5");
+    assert_eq!(song.info.name, "Legacy Riff");
+    assert_eq!(song.info.artist, "Old Band");
+    assert_eq!(song.info.comments, "Line 1\nLine 2");
+    assert_eq!(song.channels.len(), 1);
+    assert_eq!(song.channels[0].program, 29);
+    assert_eq!(song.headers.len(), 1);
+    assert_eq!(song.headers[0].tempo.value, 140.0);
+    assert!(song.headers[0].repeat_open);
+    assert_eq!(song.headers[0].marker.as_ref().unwrap().title, "Intro");
+    let tr = &song.tracks[0];
+    assert_eq!(tr.name, "Guitar 1");
+    assert_eq!(tr.offset, 0);
+    assert_eq!(tr.lyrics.text, "la la");
+    assert_eq!(tr.measures[0].key_signature, 2);
+    let beat = &tr.measures[0].beats[0];
+    assert_eq!(beat.text.as_deref(), Some("palm"));
+    let note = &beat.voices[0].notes[0];
+    assert_eq!((note.string, note.fret, note.velocity), (3, 7, 100));
+    assert!(note.effect.vibrato && note.effect.palm_mute && note.effect.let_ring);
+
+    // Every truncation must return Err cleanly without panicking.
+    for len in 0..bytes.len() {
+        let _ = read(&bytes[..len]);
+    }
+}
+
+#[test]
+fn legacy_v10_and_v12_binary_read_cleanly() {
+    // Minimal v1.0 file: inline channel with v1.0 flags byte and single-voice beat.
+    let mut b = Vec::new();
+    push_u8_utf16(&mut b, "TuxGuitar File Format - 1.0");
+    push_u8_utf16(&mut b, "Old10");
+    push_u8_utf16(&mut b, "Art");
+    push_u8_utf16(&mut b, "Alb");
+    push_u8_utf16(&mut b, "Auth");
+    b.extend_from_slice(&1i16.to_be_bytes()); // 1 measure
+    b.push(0x01 | 0x02);
+    b.extend_from_slice(&[4, 0, 4]); // 4/4
+    b.extend_from_slice(&120i16.to_be_bytes());
+    b.push(1); // 1 track
+    b.push(0); // track flags
+    push_u8_utf16(&mut b, "Bass");
+    b.push(0x01); // channel v1.0 flags: solo
+    b.extend_from_slice(&[1, 2, 33, 127, 64, 0, 0, 0, 0]); // ch1, ch2, prog=33, vol..trem
+    b.push(0x01); // measure flags: clef
+    b.push(0x02 | 0x04); // v1.0 beat: has notes + next duration
+    b.extend_from_slice(&[0, 4]); // quarter
+    b.extend_from_slice(&[0, 5, 4]); // note flags=0, fret=5, string=4
+    b.push(2); // clef = Bass
+    b.push(4); // 4 strings
+    b.extend_from_slice(&[43, 38, 33, 28]);
+    b.push(24); // offset = 0
+    b.extend_from_slice(&[0, 128, 255]);
+    assert!(is_tg(&b));
+    let song = read(&b).expect("read legacy v1.0");
+    assert_eq!(song.info.name, "Old10");
+    assert!(song.tracks[0].solo);
+    assert_eq!(song.tracks[0].measures[0].clef, Clef::Bass);
+    assert_eq!(song.tracks[0].measures[0].beats[0].voices[0].notes[0].fret, 5);
+}

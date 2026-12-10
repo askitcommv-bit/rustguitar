@@ -102,6 +102,9 @@ impl App {
             if item(ui, "MIDI (.mid)", "") {
                 self.export("mid", "MIDI");
             }
+            if item(ui, "Guitar Pro 7/8 (.gp)", "") {
+                self.export("gp", "Guitar Pro 7/8");
+            }
             if item(ui, "Guitar Pro 5 (.gp5)", "") {
                 self.export("gp5", "Guitar Pro 5");
             }
@@ -111,6 +114,16 @@ impl App {
             }
             if item(ui, "MusicXML (.musicxml)", "") {
                 self.export("musicxml", "MusicXML");
+            }
+            if item(ui, "SVG (.svg)…", "") {
+                self.export_svg();
+                ui.close();
+            }
+            if item(ui, "ASCII tablature (.txt)", "") {
+                self.export("txt", "ASCII tablature");
+            }
+            if item(ui, "LilyPond (.ly)", "") {
+                self.export("ly", "LilyPond");
             }
             if item(ui, "PDF…", "") {
                 self.open_print();
@@ -144,6 +157,9 @@ impl App {
         let paste = self.editor.clipboard_summary().map(|s| format!("Paste {s}")).unwrap_or_else(|| "Paste".into());
         if item_enabled(ui, self.editor.clipboard.is_some(), &paste, "Ctrl+V") {
             self.paste();
+        }
+        if item_enabled(ui, self.editor.clipboard.is_some(), "Paste special…", "Ctrl+Shift+V") {
+            self.dialog = Some(Dialog::PasteSpecial(PasteOptions::default()));
         }
         if item_enabled(ui, selected, "Delete selection", "Del") {
             self.editor.delete_selection(&mut self.doc);
@@ -204,6 +220,10 @@ impl App {
         ui.separator();
         if item(ui, "Lyrics…", "Shift+Y") {
             self.open_lyrics_panel();
+            ui.close();
+        }
+        if item(ui, "Amp & tone…", "") {
+            self.open_amp_window();
             ui.close();
         }
         if item(ui, "Properties / tuning…", "") {
@@ -333,6 +353,10 @@ impl App {
         }
         if item(ui, "All notes off (panic)", "") {
             self.playback.player.panic();
+        }
+        if item(ui, "Amp & tone…", "") {
+            self.open_amp_window();
+            ui.close();
         }
         ui.separator();
         ui.weak("Input");

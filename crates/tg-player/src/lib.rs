@@ -25,8 +25,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
-use synth::{Link, SynthBackend, SynthCommand};
+use synth::{AmpBus, AmpRack, Link, SynthBackend, SynthCommand};
 use tg_midi::{MidiMessage, Sequence};
+
+/// One amp bus specification: the MIDI channels routed into it, its tone
+/// settings, and an optional custom cabinet impulse response (mono at output rate).
+#[derive(Clone, Debug)]
+pub struct ChannelAmpSpec {
+    pub channels: Vec<u8>,
+    pub settings: tg_amp::AmpSettings,
+    pub cab_ir: Option<Arc<[f32]>>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
@@ -49,15 +58,21 @@ pub enum Status {
     Error(String),
 }
 
+type LoadedSynth = (Arc<rustysynth::SoundFont>, Box<rustysynth::Synthesizer>);
+
 pub struct Player {
     backend: Option<Backend>,
+    /// Loaded SoundFont kept on the UI thread to build amp-bus synths without reloading.
+    soundfont: Option<Arc<rustysynth::SoundFont>>,
+    /// Per-bus amp specs, re-applied when the SoundFont or output changes.
+    amp_specs: Vec<ChannelAmpSpec>,
     /// Audio tracks and their origin, re-sent when the output changes.
     audio: (std::sync::Arc<[AudioClip]>, f64),
     link: Option<Link>,
     shared: Arc<Shared>,
     seq: Arc<Sequence>,
     speed: f64,
-    loading: Option<mpsc::Receiver<Result<Box<rustysynth::Synthesizer>, String>>>,
+    loading: Option<mpsc::Receiver<Result<LoadedSynth, String>>>,
     status: Status,
     last_finished: u32,
 }
@@ -73,6 +88,8 @@ impl Player {
     pub fn new() -> Self {
         Player {
             backend: None,
+            soundfont: None,
+            amp_specs: Vec::new(),
             audio: (std::sync::Arc::from(Vec::new()), 0.0),
             link: None,
             shared: Arc::new(Shared::new()),
@@ -90,6 +107,7 @@ impl Player {
     pub fn open(&mut self, output: &Output) {
         let pos = self.position();
         self.backend = None;
+        self.soundfont = None;
         self.link = None;
         self.loading = None;
         self.shared = Arc::new(Shared::new());
@@ -146,11 +164,13 @@ impl Player {
         {
             self.loading = None;
             match result {
-                Ok(synth) => {
+                Ok((sf, synth)) => {
+                    self.soundfont = Some(sf);
                     if let Some(Backend::Synth(b)) = &mut self.backend {
                         let _ = b.synth_tx.push(SynthCommand::Install(synth));
                         self.status = Status::Ready(format!("Synth: {}", b.device_name));
                     }
+                    self.resend_amps();
                 }
                 Err(e) => self.status = Status::Error(format!("SoundFont: {e}")),
             }
@@ -164,6 +184,35 @@ impl Player {
         let ended = f != self.last_finished;
         self.last_finished = f;
         ended
+    }
+
+    /// Configure per-channel guitar/bass amp buses on the built-in synth.
+    pub fn set_channel_amps(&mut self, specs: Vec<ChannelAmpSpec>) {
+        self.amp_specs = specs;
+        self.resend_amps();
+    }
+
+    fn resend_amps(&mut self) {
+        let (Some(sf), Some(Backend::Synth(b))) = (&self.soundfont, &mut self.backend) else { return };
+        let sr = b.sample_rate;
+        let mut buses = Vec::new();
+        let mut channel_bus = [None; 16];
+        for spec in &self.amp_specs {
+            if !spec.settings.is_active() || spec.channels.is_empty() {
+                continue;
+            }
+            // Disable SoundFont built-in reverb on amp buses so distortion stays crisp before our amp reverb.
+            let Ok(synth) = SynthBackend::make_synth(sf, sr, false) else { continue };
+            let amp = Box::new(tg_amp::AmpProcessor::new(spec.settings.clone(), sr, spec.cab_ir.clone()));
+            let idx = buses.len();
+            buses.push(AmpBus::new(synth, amp));
+            for &ch in &spec.channels {
+                if (ch as usize) < 16 {
+                    channel_bus[ch as usize] = Some(idx);
+                }
+            }
+        }
+        let _ = b.synth_tx.push(SynthCommand::SetAmps(Box::new(AmpRack { buses, channel_bus })));
     }
 
     /// The audio tracks to play with the song (see [`Command::SetAudio`]).

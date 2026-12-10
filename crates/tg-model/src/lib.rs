@@ -3,6 +3,7 @@
 //! A Rust re-implementation of the TuxGuitar (`app.tuxguitar.song`) data
 //! model with a single exact time base (see [`time`]).
 
+mod clip_codec;
 pub mod drums;
 pub mod edit;
 pub mod effects;
@@ -13,7 +14,7 @@ pub mod song;
 pub mod time;
 pub mod tuning;
 
-pub use edit::{BeatRef, Clip, PitchPlacement, Span};
+pub use edit::{BeatRef, Clip, PasteMode, PasteOptions, PitchPlacement, Span};
 pub use effects::*;
 pub use song::*;
 pub use time::*;

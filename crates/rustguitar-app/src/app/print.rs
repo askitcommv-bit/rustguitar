@@ -47,6 +47,28 @@ impl App {
         }
     }
 
+    pub(super) fn export_svg(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("SVG", &["svg"]).set_file_name(format!("{}.svg", self.doc_stem()));
+        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        let song = self.doc.song.clone();
+        let tracks: Vec<usize> = (0..song.tracks.len())
+            .filter(|t| (self.score.multi_track && !self.score.hidden.contains(t)) || *t == self.editor.caret.track)
+            .collect();
+        let options = self.settings.print.options(tracks);
+        let pages = tg_render::page::Pages::new(&song, &options);
+        let svg = tg_render::svg::write_svg(&pages, &song, self.score.music_font);
+        match std::fs::write(&path, svg) {
+            Ok(()) => {
+                let n = pages.len();
+                self.notify(format!("Saved {n} page{} as SVG to {}", if n == 1 { "" } else { "s" }, path.display()), false);
+            }
+            Err(e) => self.fail("Could not save the SVG", format!("{}\n\n{e}", path.display())),
+        }
+    }
+
     #[cfg(windows)]
     pub(super) fn print_pages(&mut self) {
         if self.printing.is_some() {

@@ -9,6 +9,7 @@ members = [
     "crates/formats/tg-format-midi",
     "crates/formats/tg-format-musicxml",
     "crates/formats/tg-format-ptb",
+    "crates/formats/tg-format-tef",
     "crates/tg-midi",
     "crates/tg-player",
     "crates/tg-layout",
@@ -17,6 +18,7 @@ members = [
     "crates/tg-tuner",
     "crates/tg-stretch",
     "crates/tg-audio",
+    "crates/tg-amp",
     "crates/tg-pdf",
     "crates/rg-services",
     "crates/rustguitar-app",
@@ -24,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.22"
+version = "0.1.23"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/helge17/tuxguitar"
@@ -41,28 +43,45 @@ tg-format-tg = { path = "crates/formats/tg-format-tg" }
 tg-format-midi = { path = "crates/formats/tg-format-midi" }
 tg-format-musicxml = { path = "crates/formats/tg-format-musicxml" }
 tg-format-ptb = { path = "crates/formats/tg-format-ptb" }
+tg-format-tef = { path = "crates/formats/tg-format-tef" }
 tg-render = { path = "crates/tg-render" }
 tg-chords = { path = "crates/tg-chords" }
 tg-tuner = { path = "crates/tg-tuner" }
 tg-stretch = { path = "crates/tg-stretch" }
 tg-audio = { path = "crates/tg-audio" }
+tg-amp = { path = "crates/tg-amp" }
 tg-pdf = { path = "crates/tg-pdf" }
 rg-services = { path = "crates/rg-services" }
 thiserror = "2"
 log = "0.4"
 
 [profile.release]
-opt-level = 3
+# Keep the single portable exe compact; hot DSP/parsing/layout crates below stay at opt-level 3.
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
 # Nothing catches panics (no catch_unwind), so unwinding tables are dead weight.
 panic = "abort"
 
-# The download is one exe and should stay small: dependencies are optimised
-# for size, except the ones on hot paths (workspace crates keep opt-level 3).
+# The download is one exe and should stay small: dependencies and UI code are
+# optimised for size, except the crates on hot audio, layout and parsing paths.
 [profile.release.package."*"]
 opt-level = "s"
+[profile.release.package.tg-model]
+opt-level = 3
+[profile.release.package.tg-midi]
+opt-level = 3
+[profile.release.package.tg-player]
+opt-level = 3
+[profile.release.package.tg-layout]
+opt-level = 3
+[profile.release.package.tg-stretch]
+opt-level = 3
+[profile.release.package.tg-audio]
+opt-level = 3
+[profile.release.package.tg-amp]
+opt-level = 3
 # real-time synthesis, per audio sample
 [profile.release.package.rustysynth]
 opt-level = 3

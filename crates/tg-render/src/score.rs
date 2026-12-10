@@ -1093,7 +1093,12 @@ impl<'a> Ctx<'a> {
                 } else if n.tied {
                     pal.faint
                 } else {
-                    moving_ink(color, pal.moving, moving, MovingNote { track: self.track, measure: measure_index, beat: e.beat, voice: v, string: n.string })
+                    moving_ink(
+                        color,
+                        pal.moving,
+                        moving,
+                        MovingNote { track: self.track, measure: measure_index, beat: e.beat, voice: v, string: n.string },
+                    )
                 };
                 self.text(e.x, sy, Anchor::CENTER_CENTER, &s, font, c);
                 if let Some(g) = ef.grace {

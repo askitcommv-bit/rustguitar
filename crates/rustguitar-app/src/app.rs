@@ -2,17 +2,18 @@
 //! The window chrome (top bar, status bar) is in `app/chrome.rs`, the menu
 //! contents in `app/menus.rs`.
 
+mod amp;
 mod audio_export;
 mod audio_tracks;
 mod chords;
 mod chrome;
 mod font_tip;
-mod sound_offer;
 mod lyrics;
 mod mapping;
 mod menus;
 mod practice;
 mod print;
+mod sound_offer;
 mod tuner;
 
 pub use audio_export::AudioExportPrefs;
@@ -43,13 +44,7 @@ use tg_player::Status;
 fn moving_notes(song: &Song, editor: &crate::editor::Editor) -> Vec<tg_render::MovingNote> {
     let held = crate::pitch::active_targets(song, editor.caret.beat_ref(), editor.caret.voice, editor.note_focus, editor.span(song));
     held.into_iter()
-        .map(|h| tg_render::MovingNote {
-            track: h.at.track,
-            measure: h.at.measure,
-            beat: h.at.beat,
-            voice: h.voice,
-            string: h.string,
-        })
+        .map(|h| tg_render::MovingNote { track: h.at.track, measure: h.at.measure, beat: h.at.beat, voice: h.voice, string: h.string })
         .collect()
 }
 
@@ -138,6 +133,8 @@ pub struct App {
     audio: audio_tracks::AudioTracksState,
     /// File > Export > Audio, `app/audio_export.rs`.
     audio_export: audio_export::AudioExportWindow,
+    /// Per-track guitar/bass amp & cab tone (`app/amp.rs`).
+    amp: amp::AmpState,
     /// Tools > Tuner (Ctrl+T), `app/tuner.rs`.
     tuner: tuner::TunerWindow,
     /// The chord editor (C), `app/chords.rs`.
@@ -255,6 +252,7 @@ impl App {
             pitch_drag: None,
             tuner: Default::default(),
             audio_export: Default::default(),
+            amp: Default::default(),
             audio: Default::default(),
             #[cfg(feature = "snapshot")]
             snapshot: crate::snapshot::Snapshot::from_env(),
@@ -307,6 +305,8 @@ impl App {
 
     fn load_song(&mut self, song: Song, path: Option<PathBuf>) {
         self.playback.stop();
+        self.amp.reset(song.tracks.len());
+        self.playback.player.set_channel_amps(Vec::new());
         self.doc = Document::new(song, path);
         self.editor = Editor::default();
         self.editor.caret.clamp(&self.doc.song);
@@ -362,6 +362,7 @@ impl App {
                     });
                 let mut d = rfd::FileDialog::new()
                     .add_filter("TuxGuitar", &["tg"])
+                    .add_filter("Guitar Pro 7/8", &["gp"])
                     .add_filter("Guitar Pro 5", &["gp5"])
                     .add_filter("MIDI", &["mid"])
                     .set_file_name(format!("{stem}.tg"));
@@ -498,14 +499,15 @@ impl App {
 
     // ------------------------------------------------------------ clipboard
 
-    /// The clip itself stays in the editor; the system clipboard gets a
-    /// short description, which also makes the platform deliver Ctrl+V to
-    /// us as a paste event.
+    /// Copy/cut to both the in-app clipboard and the system clipboard so
+    /// clips can be pasted across separate RustGuitar windows and songs.
     fn copy(&mut self, ctx: &egui::Context, cut: bool) {
         let ok = if cut { self.editor.cut(&mut self.doc) } else { self.editor.copy(&self.doc.song) };
         match self.editor.clipboard_summary().filter(|_| ok) {
             Some(s) => {
-                ctx.copy_text(format!("RustGuitar: {s}"));
+                if let Some(clip) = &self.editor.clipboard {
+                    ctx.copy_text(clip.encode_text());
+                }
                 self.notify(format!("{} {s}", if cut { "Cut" } else { "Copied" }), false);
             }
             None => self.notify("Select beats (Shift+arrows) or measures (Ctrl+Shift+arrows) first", false),
@@ -513,7 +515,13 @@ impl App {
     }
 
     fn paste(&mut self) {
-        if !self.editor.paste(&mut self.doc) {
+        self.paste_with(PasteOptions::default());
+    }
+
+    fn paste_with(&mut self, opts: PasteOptions) {
+        if self.editor.paste_with(&mut self.doc, opts) {
+            self.after_edit();
+        } else {
             self.notify("Nothing to paste", false);
         }
     }
@@ -557,15 +565,8 @@ impl App {
                 self.editor.note_focus = Some(s);
             }
         }
-        self.pitch_drag = Some(PitchDrag {
-            before,
-            dirty,
-            held,
-            snaps,
-            origin: g.step,
-            follow: g.string.is_some() && !g.selection,
-            track: g.track,
-        });
+        self.pitch_drag =
+            Some(PitchDrag { before, dirty, held, snaps, origin: g.step, follow: g.string.is_some() && !g.selection, track: g.track });
     }
 
     fn nudge_pitch(&mut self, step: i32) {
@@ -836,6 +837,9 @@ impl App {
         if shortcut(ctrl, Key::ArrowLeft) {
             self.editor.move_measure(&self.doc.song, -1);
         }
+        if shortcut(ctrl | Modifiers::SHIFT, Key::V) && self.editor.clipboard.is_some() {
+            self.dialog = Some(Dialog::PasteSpecial(PasteOptions::default()));
+        }
         if shortcut(ctrl, Key::A) {
             self.editor.select_all(&self.doc.song);
         }
@@ -850,7 +854,13 @@ impl App {
                 // Shift+Delete) into these.
                 egui::Event::Copy => self.copy(ctx, false),
                 egui::Event::Cut => self.copy(ctx, true),
-                egui::Event::Paste(_) | egui::Event::PasteImage(_) => self.paste(),
+                egui::Event::Paste(text) => {
+                    if let Some(clip) = Clip::decode_text(&text) {
+                        self.editor.clipboard = Some(clip);
+                    }
+                    self.paste();
+                }
+                egui::Event::PasteImage(_) => self.paste(),
                 egui::Event::Key { key, pressed: true, modifiers, .. }
                     if !modifiers.command && (!modifiers.alt || matches!(key, Key::ArrowUp | Key::ArrowDown)) =>
                 {
@@ -1263,7 +1273,10 @@ impl App {
         let Some((before, _)) = &self.track_edit_before else { return false };
         let Some(old) = before.tracks.get(index) else { return false };
         let Some(new) = self.doc.song.tracks.get(index) else { return false };
-        old.strings != new.strings && !before.track_is_percussion(index) && !self.doc.song.track_is_percussion(index) && track_has_notes(old)
+        old.strings != new.strings
+            && !before.track_is_percussion(index)
+            && !self.doc.song.track_is_percussion(index)
+            && track_has_notes(old)
     }
 
     fn answer_tuning(&mut self, transpose: bool) {
@@ -1383,12 +1396,16 @@ impl App {
                 });
             }
             DialogResult::BeatText(text) => self.editor.set_beat_text(&mut self.doc, text),
+            DialogResult::PasteSpecial(opts) => self.paste_with(opts),
         }
     }
 }
 
 fn is_export_only(p: &Path) -> bool {
-    matches!(tg_io::SaveFormat::from_path(p), Some(tg_io::SaveFormat::Midi | tg_io::SaveFormat::MusicXml))
+    matches!(
+        tg_io::SaveFormat::from_path(p),
+        Some(tg_io::SaveFormat::Midi | tg_io::SaveFormat::MusicXml | tg_io::SaveFormat::Ascii | tg_io::SaveFormat::LilyPond)
+    )
 }
 
 fn clock(s: f64) -> String {
@@ -1763,6 +1780,8 @@ impl eframe::App for App {
         self.lyrics_panel(&ctx);
         self.chord_editor_window(&ctx);
         self.tuner_window(&ctx);
+        self.amp_window(&ctx);
+        self.poll_amp_sync();
         self.audio_export_window(&ctx);
         self.ffmpeg_window(&ctx);
         self.audio_track_window(&ctx);

@@ -12,6 +12,7 @@ mod document;
 mod drums;
 mod error;
 mod parser;
+mod writer;
 mod xml;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod tests;
 
 pub use error::GpifError;
 use tg_model::Song;
+pub use writer::{write_gp, write_gpif_xml};
 
 /// Read a Guitar Pro 6 `.gpx` file (BCFZ/BCFS container).
 pub fn read_gpx(bytes: &[u8]) -> Result<Song, GpifError> {

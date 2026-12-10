@@ -17,6 +17,16 @@
     <generic-icon name="audio-x-generic"/>
     <glob pattern="*.tg"/>
   </mime-type>
+  <mime-type type="application/x-ptb">
+    <comment>Power Tab tablature</comment>
+    <generic-icon name="audio-x-generic"/>
+    <glob pattern="*.ptb"/>
+  </mime-type>
+  <mime-type type="application/x-tabledit">
+    <comment>TablEdit tablature</comment>
+    <generic-icon name="audio-x-generic"/>
+    <glob pattern="*.tef"/>
+  </mime-type>
   <mime-type type="application/x-rustguitar-project">
     <comment>RustGuitar project (tablature and audio tracks)</comment>
     <sub-class-of type="application/json"/>

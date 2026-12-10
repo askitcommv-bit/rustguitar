@@ -35,6 +35,7 @@ fn main() {
         track_count: song.tracks.len(),
         speed,
         tracks,
+        track_amps: Vec::new(),
         click: Some(dir.join(format!("click.{ext}"))),
         audio: audio_clip(&a).map(|c| vec![(c, Some(dir.join(format!("audio.{ext}"))))]).unwrap_or_default(),
         audio_origin: 0.0,

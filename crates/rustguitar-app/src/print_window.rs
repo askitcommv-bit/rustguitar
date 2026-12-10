@@ -48,7 +48,7 @@ impl Default for PrintPrefs {
 }
 
 impl PrintPrefs {
-    fn options(&self, tracks: Vec<usize>) -> PrintOptions {
+    pub(crate) fn options(&self, tracks: Vec<usize>) -> PrintOptions {
         PrintOptions {
             notation: self.notation,
             tab: self.tab,

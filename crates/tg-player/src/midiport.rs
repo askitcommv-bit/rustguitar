@@ -82,7 +82,7 @@ impl MidiPortBackend {
                     last = now;
                     if !engine.garbage.is_empty() {
                         let seqs = std::mem::take(&mut engine.garbage);
-                        if let Err(rtrb::PushError::Full(g)) = garbage_tx.push(Garbage { seqs, synth: None, audio: None }) {
+                        if let Err(rtrb::PushError::Full(g)) = garbage_tx.push(Garbage { seqs, synth: None, amps: None, audio: None }) {
                             drop(g); // this is not an audio thread; dropping here is fine
                         }
                     }

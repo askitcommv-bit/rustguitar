@@ -336,9 +336,7 @@ impl ScoreView {
             let pointer = resp.interact_pointer_pos();
             if resp.drag_stopped() {
                 if let Some(Drag::Pitch { last_step }) = self.drag {
-                    let step = pointer
-                        .and_then(|pos| hit_at(pos).and_then(|(hit, _)| step_at(pos, hit)))
-                        .filter(|step| *step != last_step);
+                    let step = pointer.and_then(|pos| hit_at(pos).and_then(|(hit, _)| step_at(pos, hit))).filter(|step| *step != last_step);
                     action = Some(ScoreAction::PitchDrop { step });
                 }
                 self.drag = None;
@@ -349,7 +347,9 @@ impl ScoreView {
                     let step = step_at(pos, hit).filter(|_| !shift);
                     let in_selection = step.is_some()
                         && hit.track == f.caret.track
-                        && f.selection.is_some_and(|span| pitch::selection_moves_together(span) && pitch::span_contains(f.song, hit.track, hit.measure, beat, span));
+                        && f.selection.is_some_and(|span| {
+                            pitch::selection_moves_together(span) && pitch::span_contains(f.song, hit.track, hit.measure, beat, span)
+                        });
                     if let Some(step) = step
                         && (in_selection || pitch::beat_has_notes(f.song, hit.track, hit.measure, beat))
                     {
@@ -358,7 +358,10 @@ impl ScoreView {
                         } else {
                             match pitch::note_on_step(f.song, hit.track, hit.measure, beat, step, f.caret.voice) {
                                 Some((voice, string)) => (voice, Some(string)),
-                                None => (pitch::voice_with_notes(f.song, hit.track, hit.measure, beat, f.caret.voice).unwrap_or(f.caret.voice), None),
+                                None => (
+                                    pitch::voice_with_notes(f.song, hit.track, hit.measure, beat, f.caret.voice).unwrap_or(f.caret.voice),
+                                    None,
+                                ),
                             }
                         };
                         action = Some(ScoreAction::PitchGrab {

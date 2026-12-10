@@ -4,6 +4,9 @@
 //! second, so a mis-named file still opens (TuxGuitar trusted the extension
 //! and failed with an unhelpful error on e.g. a `.gp5` that was really GP4).
 
+pub mod ascii;
+pub mod lilypond;
+
 use std::path::Path;
 use tg_model::Song;
 
@@ -16,6 +19,8 @@ pub enum Format {
     Midi,
     /// Power Tab 1.7 (`.ptb`).
     PowerTab,
+    /// TablEdit v2/v3 (`.tef`).
+    TablEdit,
     /// MusicXML, uncompressed or a `.mxl` zip.
     MusicXml,
 }
@@ -29,21 +34,27 @@ impl Format {
             Format::Gp7 => "Guitar Pro 7/8 (.gp)",
             Format::Midi => "MIDI (.mid)",
             Format::PowerTab => "Power Tab 1.7 (.ptb)",
+            Format::TablEdit => "TablEdit (.tef)",
             Format::MusicXml => "MusicXML (.musicxml .mxl)",
         }
     }
 }
 
 /// Extensions accepted by the open dialog.
-pub const OPEN_EXTENSIONS: &[&str] = &["tg", "gp", "gpx", "gp5", "gp4", "gp3", "mid", "midi", "ptb", "musicxml", "mxl"];
+pub const OPEN_EXTENSIONS: &[&str] = &["tg", "gp", "gpx", "gp5", "gp4", "gp3", "mid", "midi", "ptb", "tef", "musicxml", "mxl"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveFormat {
     TuxGuitar,
     Gp5,
+    Gp7,
     Midi,
     /// Export only: opening a MusicXML file uses [`Format::MusicXml`].
     MusicXml,
+    /// Plain-text ASCII tablature export.
+    Ascii,
+    /// LilyPond score export.
+    LilyPond,
 }
 
 impl SaveFormat {
@@ -51,8 +62,11 @@ impl SaveFormat {
         match self {
             SaveFormat::TuxGuitar => "tg",
             SaveFormat::Gp5 => "gp5",
+            SaveFormat::Gp7 => "gp",
             SaveFormat::Midi => "mid",
             SaveFormat::MusicXml => tg_format_musicxml::EXTENSION,
+            SaveFormat::Ascii => "txt",
+            SaveFormat::LilyPond => "ly",
         }
     }
 
@@ -60,8 +74,11 @@ impl SaveFormat {
         match ext(path).as_str() {
             "tg" => Some(SaveFormat::TuxGuitar),
             "gp5" => Some(SaveFormat::Gp5),
+            "gp" => Some(SaveFormat::Gp7),
             "mid" | "midi" => Some(SaveFormat::Midi),
             "musicxml" | "xml" => Some(SaveFormat::MusicXml),
+            "txt" => Some(SaveFormat::Ascii),
+            "ly" => Some(SaveFormat::LilyPond),
             _ => None,
         }
     }
@@ -85,7 +102,9 @@ pub enum IoError {
     MusicXml(#[from] tg_format_musicxml::ImportError),
     #[error(transparent)]
     Ptb(#[from] tg_format_ptb::PtbError),
-    #[error("saving as .{0} is not supported (use .tg, .gp5, .mid or .musicxml)")]
+    #[error(transparent)]
+    Tef(#[from] tg_format_tef::TefError),
+    #[error("saving as .{0} is not supported (use .tg, .gp, .gp5, .mid or .musicxml)")]
     UnsupportedSave(String),
 }
 
@@ -107,6 +126,9 @@ pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Format> {
     if tg_format_ptb::is_ptb(bytes) {
         return Some(Format::PowerTab);
     }
+    if tg_format_tef::is_tef3(bytes) {
+        return Some(Format::TablEdit);
+    }
     if tg_format_musicxml::is_musicxml(bytes) {
         return Some(Format::MusicXml);
     }
@@ -124,6 +146,7 @@ pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Format> {
     match path.map(ext).as_deref() {
         Some("gpx") => Some(Format::Gpx),
         Some("gp") => Some(Format::Gp7),
+        Some("tef") => Some(Format::TablEdit),
         _ => None,
     }
 }
@@ -135,6 +158,7 @@ pub fn read_bytes(bytes: &[u8], path: Option<&Path>) -> Result<Song, IoError> {
         Format::Gpx | Format::Gp7 => tg_format_gpif::read(bytes)?,
         Format::Midi => tg_format_midi::read(bytes)?,
         Format::PowerTab => tg_format_ptb::read(bytes)?,
+        Format::TablEdit => tg_format_tef::read(bytes)?,
         Format::MusicXml => tg_format_musicxml::import(bytes)?,
     };
     // Defensive: whatever a reader produced, the editor and player get a
@@ -152,8 +176,11 @@ pub fn write_bytes(song: &Song, format: SaveFormat) -> Result<Vec<u8>, IoError> 
     Ok(match format {
         SaveFormat::TuxGuitar => tg_format_tg::write(song)?,
         SaveFormat::Gp5 => tg_format_gtp::write_gp5(song)?,
+        SaveFormat::Gp7 => tg_format_gpif::write_gp(song)?,
         SaveFormat::Midi => tg_midi::smf::export(song, &tg_midi::BuildOptions::default()),
         SaveFormat::MusicXml => tg_format_musicxml::export(song, &musicxml_options()).into_bytes(),
+        SaveFormat::Ascii => ascii::export_ascii(song).into_bytes(),
+        SaveFormat::LilyPond => lilypond::export_lilypond(song).into_bytes(),
     })
 }
 
@@ -215,7 +242,7 @@ mod tests {
     fn round_trip_through_every_writer() {
         let mut song = Song::new_default();
         song.set_note(tg_model::BeatRef { track: 0, measure: 0, beat: 0 }, 0, 1, 3);
-        for f in [SaveFormat::TuxGuitar, SaveFormat::Gp5, SaveFormat::Midi] {
+        for f in [SaveFormat::TuxGuitar, SaveFormat::Gp5, SaveFormat::Gp7, SaveFormat::Midi] {
             let bytes = write_bytes(&song, f).unwrap();
             let back = read_bytes(&bytes, None).unwrap_or_else(|e| panic!("{f:?}: {e}"));
             assert_eq!(back.tracks.len(), 1, "{f:?}");

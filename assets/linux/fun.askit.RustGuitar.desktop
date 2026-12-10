@@ -2,12 +2,12 @@
 Type=Application
 Name=RustGuitar
 GenericName=Tablature Editor
-Comment=Edit and play guitar tablature: Guitar Pro, TuxGuitar and MIDI files
+Comment=Edit and play guitar tablature: Guitar Pro, TuxGuitar, Power Tab, TablEdit, MusicXML and MIDI files
 Exec=rustguitar %f
 Icon=fun.askit.RustGuitar
 Terminal=false
 Categories=AudioVideo;Audio;Music;
-Keywords=guitar;bass;tab;tablature;Guitar Pro;TuxGuitar;score;notation;MIDI;tuner;
-MimeType=application/x-tuxguitar;application/x-guitar-pro;audio/midi;application/x-rustguitar-project;
+Keywords=guitar;bass;tab;tablature;Guitar Pro;TuxGuitar;Power Tab;TablEdit;MusicXML;score;notation;MIDI;tuner;
+MimeType=application/x-tuxguitar;application/x-guitar-pro;application/x-ptb;application/x-tabledit;application/vnd.recordare.musicxml+xml;application/vnd.recordare.musicxml;audio/midi;application/x-rustguitar-project;
 StartupNotify=true
 StartupWMClass=fun.askit.RustGuitar

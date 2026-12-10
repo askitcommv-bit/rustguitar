@@ -508,12 +508,18 @@ impl Editor {
     /// caret goes to the first pasted beat, or to the measure after pasted
     /// measures so repeated pastes continue in sequence (at the end of the
     /// song it stays on the last measure; Right arrow there appends one).
+    #[cfg(test)]
     pub fn paste(&mut self, doc: &mut Document) -> bool {
+        self.paste_with(doc, PasteOptions::default())
+    }
+
+    pub fn paste_with(&mut self, doc: &mut Document, opts: PasteOptions) -> bool {
         let Some(clip) = self.clipboard.clone() else { return false };
         let span = self.span(&doc.song);
         let c = self.caret;
         let mut start = None;
-        let ok = doc.edit_track("Paste", c.track, |s| {
+        let whole_song = matches!(clip, Clip::Measures(_)) && (opts.mode == PasteMode::Insert || opts.copy_headers);
+        let apply = |s: &mut Song| {
             let at = match (span, &clip) {
                 (Some(Span::Measures { first, .. }), Clip::Measures(_)) => BeatRef { track: c.track, measure: first, beat: 0 },
                 (Some(sp @ Span::Beats { from, .. }), Clip::Beats(_)) => {
@@ -528,16 +534,19 @@ impl Editor {
                 (Some(Span::Measures { first, .. }), Clip::Beats(_)) => BeatRef { track: c.track, measure: first, beat: 0 },
                 (None, _) => c.beat_ref(),
             };
-            start = s.paste_clip(at, c.voice, &clip);
+            start = s.paste_clip_with(at, c.voice, &clip, opts);
             start.is_some()
-        });
+        };
+        let label = if opts == PasteOptions::default() { "Paste" } else { "Paste special" };
+        let ok = if whole_song { doc.edit_song(label, apply) } else { doc.edit_track(label, c.track, apply) };
         self.selection = None;
         if let Some(tick) = start {
             match clip {
                 Clip::Beats(_) => self.caret_to_tick(&doc.song, tick),
                 Clip::Measures(_) => {
                     let first = doc.song.header_index_at(tick).unwrap_or(0);
-                    self.place(&doc.song, c.track, first + clip.len(), 0);
+                    let pasted = clip.len() * opts.repeat_count.clamp(1, 64);
+                    self.place(&doc.song, c.track, first + pasted, 0);
                 }
             }
         }

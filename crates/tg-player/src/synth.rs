@@ -12,8 +12,31 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tg_midi::{MidiMessage, Sequence};
 
+/// One amp-processed synth bus (one or more MIDI channels routed through one
+/// shared-SoundFont synthesizer and one [`tg_amp::AmpProcessor`]).
+pub(crate) struct AmpBus {
+    pub synth: Box<Synthesizer>,
+    pub amp: Box<tg_amp::AmpProcessor>,
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+impl AmpBus {
+    pub fn new(synth: Box<Synthesizer>, amp: Box<tg_amp::AmpProcessor>) -> Self {
+        AmpBus { synth, amp, left: vec![0.0; 8192], right: vec![0.0; 8192] }
+    }
+}
+
+/// Complete channel-to-amp-bus routing table, built on the UI thread and
+/// swapped atomically into the audio callback.
+pub(crate) struct AmpRack {
+    pub buses: Vec<AmpBus>,
+    pub channel_bus: [Option<usize>; 16],
+}
+
 pub(crate) enum SynthCommand {
     Install(Box<Synthesizer>),
+    SetAmps(Box<AmpRack>),
     MasterVolume(f32),
 }
 
@@ -23,6 +46,7 @@ pub(crate) enum SynthCommand {
 pub(crate) struct Garbage {
     pub seqs: Vec<Arc<Sequence>>,
     pub synth: Option<Box<Synthesizer>>,
+    pub amps: Option<Box<AmpRack>>,
     pub audio: Option<crate::AudioSet>,
 }
 
@@ -77,14 +101,19 @@ impl SynthBackend {
 
     /// Parse a SoundFont and build a synthesizer for this output (call off
     /// the UI thread: a large SoundFont takes a moment).
-    pub fn load_soundfont(path: &Path, sample_rate: u32) -> Result<Box<Synthesizer>, String> {
+    pub fn load_soundfont(path: &Path, sample_rate: u32) -> Result<(Arc<SoundFont>, Box<Synthesizer>), String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
         let sf = Arc::new(SoundFont::new(&mut reader).map_err(|e| format!("{e:?}"))?);
+        let synth = Self::make_synth(&sf, sample_rate, true)?;
+        Ok((sf, synth))
+    }
+
+    pub fn make_synth(sf: &Arc<SoundFont>, sample_rate: u32, reverb_and_chorus: bool) -> Result<Box<Synthesizer>, String> {
         let mut settings = SynthesizerSettings::new(sample_rate as i32);
         settings.maximum_polyphony = 128;
-        settings.enable_reverb_and_chorus = true;
-        let synth = Synthesizer::new(&sf, &settings).map_err(|e| format!("{e:?}"))?;
+        settings.enable_reverb_and_chorus = reverb_and_chorus;
+        let synth = Synthesizer::new(sf, &settings).map_err(|e| format!("{e:?}"))?;
         Ok(Box::new(synth))
     }
 }
@@ -124,6 +153,7 @@ struct AudioState {
     shared: Arc<Shared>,
     engine: Engine,
     synth: Option<Box<Synthesizer>>,
+    amps: Option<Box<AmpRack>>,
     cmd_rx: rtrb::Consumer<Command>,
     synth_rx: rtrb::Consumer<SynthCommand>,
     garbage_tx: rtrb::Producer<Garbage>,
@@ -149,6 +179,7 @@ impl AudioState {
             engine: Engine::new(shared.clone()),
             shared,
             synth: None,
+            amps: None,
             cmd_rx,
             synth_rx,
             garbage_tx,
@@ -171,22 +202,36 @@ impl AudioState {
 
     fn render(&mut self, samples: usize, mut write: impl FnMut(usize, f32)) {
         let frames = samples / self.channels;
-        // Backend commands (new synth / volume).
+        // Backend commands (new synth / amps / volume).
+        let mut chased_msgs: Vec<MidiMessage> = Vec::new();
         while let Ok(c) = self.synth_rx.pop() {
             match c {
                 SynthCommand::Install(mut s) => {
                     s.set_master_volume(self.master_volume);
                     let old = self.synth.replace(s);
                     self.shared.ready.store(true, Ordering::Release);
-                    // Bring the new synth up to date with the current state.
-                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: old, audio: None });
+                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: old, amps: None, audio: None });
                     let pos = self.engine.position();
-                    self.engine.apply(crate::command::Command::Seek(pos), &mut |_, _| {});
+                    self.engine.apply(crate::command::Command::Seek(pos), &mut |_, m| chased_msgs.push(m));
+                }
+                SynthCommand::SetAmps(mut rack) => {
+                    for bus in &mut rack.buses {
+                        bus.synth.set_master_volume(self.master_volume);
+                    }
+                    let old = self.amps.replace(rack);
+                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: None, amps: old, audio: None });
+                    let pos = self.engine.position();
+                    self.engine.apply(crate::command::Command::Seek(pos), &mut |_, m| chased_msgs.push(m));
                 }
                 SynthCommand::MasterVolume(v) => {
                     self.master_volume = v;
                     if let Some(s) = self.synth.as_mut() {
                         s.set_master_volume(v);
+                    }
+                    if let Some(rack) = self.amps.as_mut() {
+                        for bus in &mut rack.buses {
+                            bus.synth.set_master_volume(v);
+                        }
                     }
                 }
             }
@@ -195,6 +240,11 @@ impl AudioState {
         let sr = self.sample_rate;
         let pending = &mut self.pending;
         pending.clear();
+        for m in chased_msgs {
+            if pending.len() < MAX_EVENTS_PER_BLOCK {
+                pending.push((0, m));
+            }
+        }
         let mut push = |off: f64, m: MidiMessage| {
             let frame = ((off * sr).round() as usize).min(frames.saturating_sub(1));
             if pending.len() < MAX_EVENTS_PER_BLOCK {
@@ -205,7 +255,7 @@ impl AudioState {
             match cmd {
                 Command::SetAudio { set, origin } => {
                     let old = self.mixer.set(*set, origin);
-                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: None, audio: Some(old) });
+                    let _ = self.garbage_tx.push(Garbage { seqs: Vec::new(), synth: None, amps: None, audio: Some(old) });
                 }
                 cmd => self.engine.apply(cmd, &mut push),
             }
@@ -222,7 +272,7 @@ impl AudioState {
         }
         if !self.engine.garbage.is_empty() {
             let seqs = std::mem::take(&mut self.engine.garbage);
-            if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(Garbage { seqs, synth: None, audio: None }) {
+            if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(Garbage { seqs, synth: None, amps: None, audio: None }) {
                 self.engine.garbage = g.seqs; // try again next block
             }
         }
@@ -241,16 +291,58 @@ impl AudioState {
         if pending.windows(2).any(|w| w[0].0 > w[1].0) {
             pending.sort_by_key(|p| p.0);
         }
-        let mut cursor = 0;
-        for (frame, m) in pending.iter() {
-            if *frame > cursor {
-                synth.render(&mut self.left[cursor..*frame], &mut self.right[cursor..*frame]);
-                cursor = *frame;
+
+        let has_amps = self.amps.as_ref().is_some_and(|r| !r.buses.is_empty());
+        if !has_amps {
+            let mut cursor = 0;
+            for (frame, m) in pending.iter() {
+                if *frame > cursor {
+                    synth.render(&mut self.left[cursor..*frame], &mut self.right[cursor..*frame]);
+                    cursor = *frame;
+                }
+                Self::send(synth, m);
             }
-            Self::send(synth, m);
-        }
-        if cursor < frames {
-            synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
+            if cursor < frames {
+                synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
+            }
+        } else {
+            let rack = self.amps.as_mut().expect("checked");
+            for bus in &mut rack.buses {
+                if bus.left.len() < frames {
+                    bus.left.resize(frames, 0.0);
+                    bus.right.resize(frames, 0.0);
+                }
+            }
+            let mut cursor = 0;
+            for (frame, m) in pending.iter() {
+                if *frame > cursor {
+                    synth.render(&mut self.left[cursor..*frame], &mut self.right[cursor..*frame]);
+                    for bus in &mut rack.buses {
+                        bus.synth.render(&mut bus.left[cursor..*frame], &mut bus.right[cursor..*frame]);
+                    }
+                    cursor = *frame;
+                }
+                let (b, _) = m.to_bytes();
+                let ch = (b[0] & 0x0F) as usize;
+                if let Some(bi) = rack.channel_bus[ch] {
+                    Self::send(&mut rack.buses[bi].synth, m);
+                } else {
+                    Self::send(synth, m);
+                }
+            }
+            if cursor < frames {
+                synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
+                for bus in &mut rack.buses {
+                    bus.synth.render(&mut bus.left[cursor..frames], &mut bus.right[cursor..frames]);
+                }
+            }
+            for bus in &mut rack.buses {
+                bus.amp.process_stereo(&mut bus.left[..frames], &mut bus.right[..frames]);
+                for f in 0..frames {
+                    self.left[f] += bus.left[f];
+                    self.right[f] += bus.right[f];
+                }
+            }
         }
         if !self.mixer.is_empty() {
             self.mixer.mix(&mut self.left[..frames], &mut self.right[..frames], sr, block_pos, speed, audible);

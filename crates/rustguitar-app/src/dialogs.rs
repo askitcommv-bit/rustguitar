@@ -13,6 +13,7 @@ pub enum Dialog {
     Repeat { measure: usize, open: bool, close: u8, alternatives: u16 },
     Marker { measure: usize, title: String, color: [u8; 3] },
     BeatText { text: String },
+    PasteSpecial(PasteOptions),
     Shortcuts,
     About,
 }
@@ -89,6 +90,7 @@ pub enum DialogResult {
         marker: Option<Marker>,
     },
     BeatText(String),
+    PasteSpecial(PasteOptions),
 }
 
 /// Show the dialog; returns Some(result) when confirmed, and sets `close`
@@ -107,6 +109,7 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool, tunings: &mut 
         Dialog::Repeat { .. } => "Repeats",
         Dialog::Marker { .. } => "Marker",
         Dialog::BeatText { .. } => "Beat text",
+        Dialog::PasteSpecial(_) => "Paste special",
         Dialog::Shortcuts => "Keyboard shortcuts",
         Dialog::About => "About RustGuitar",
     };
@@ -244,6 +247,22 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool, tunings: &mut 
                     ok = buttons(ui, close) || ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ok {
                         result = Some(DialogResult::BeatText(text.clone()));
+                    }
+                }
+                Dialog::PasteSpecial(opts) => {
+                    ui.label("Measures:");
+                    ui.radio_value(&mut opts.mode, PasteMode::Replace, "Replace existing measures");
+                    ui.radio_value(&mut opts.mode, PasteMode::Insert, "Insert new measures before caret (all tracks)");
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut opts.copy_headers, "Copy measure headers (tempo, time signature, repeats, markers)");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Repeat count");
+                        ui.add(egui::DragValue::new(&mut opts.repeat_count).range(1..=64));
+                    });
+                    ok = buttons(ui, close);
+                    if ok {
+                        result = Some(DialogResult::PasteSpecial(*opts));
                     }
                 }
                 Dialog::Shortcuts => {

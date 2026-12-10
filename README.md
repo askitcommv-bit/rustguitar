@@ -1,8 +1,8 @@
 # RustGuitar
 
 A Rust rewrite of [TuxGuitar](https://github.com/helge17/tuxguitar), the open-source tablature editor and player.
-It opens Guitar Pro 3–8, TuxGuitar, MIDI, MusicXML and Power Tab 1.7 files, renders standard notation and tablature, edits them, and plays them through
-a built-in SoundFont synthesizer or any system MIDI port.
+It opens Guitar Pro 3–8, TuxGuitar 1.x & 2.x, TablEdit (`.tef`), Power Tab 1.7, MusicXML and MIDI files, renders standard notation and tablature, edits them, saves `.tg`, `.gp` and `.gp5`, exports PDF, SVG, MusicXML, ASCII tab, LilyPond, MIDI and audio stems, and plays through
+a built-in SoundFont synthesizer (with per-track guitar/bass amp & cabinet modeling) or any system MIDI port.
 
 **❤️ [Support RustGuitar](https://askit.fun/rustguitar/support/)**: RustGuitar is free, with no ads and no tracking. If it's useful to you, a contribution keeps it going.
 
@@ -13,7 +13,7 @@ cargo run --release -p rustguitar -- samples\demo.gp5
 Put any `.sf2` SoundFont in `soundfont/` (next to the executable or the working directory), or pick one in **Player → Get SoundFonts**.
 Without one, Windows plays through *Microsoft GS Wavetable Synth*. macOS and Linux have no built-in MIDI synthesizer, so the first launch offers to download GeneralUser GS, a free General MIDI SoundFont.
 
-On Linux, build it from source with one script: see [Building on Linux](#building-on-linux).
+On Linux, download a prebuilt release tarball from GitHub Releases (`scripts/package-linux.sh`, built by `.github/workflows/linux.yml`) or build it from source with one script: see [Building on Linux](#building-on-linux).
 macOS builds are made by GitHub Actions: see [Building on macOS](#building-on-macos).
 
 ## Building on Linux
@@ -181,14 +181,16 @@ command instead of downloading. The state files live in the app's data folder (`
 | `tg-chords` | Chord naming, spelling, parsing, playable voicings for any tuning, fingering and barres |
 | `tg-tuner` | Microphone capture and pitch detection for the tuner |
 | `tg-audio` | WAV and FLAC writers (streaming, dithered, MD5-verified FLAC), WAV reading, FFmpeg decode/encode |
+| `tg-amp` | Real-time guitar/bass amp & cabinet DSP: 2× oversampled tube drive, 3-band EQ + presence, built-in cab or custom `.wav` IR convolution, stereo reverb |
 | `tg-stretch` | Real-time pitch-preserving time-stretching for audio tracks (phase vocoder with phase locking and transient lock) |
-| `tg-io` | Format detection and dispatch, atomic saving |
+| `tg-io` | Format detection and dispatch, atomic saving, ASCII tab and LilyPond exporters |
 | `formats/tg-format-gtp` | Guitar Pro 3/4/5 reader, GP5 writer |
-| `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader |
-| `formats/tg-format-tg` | TuxGuitar `.tg` 2.0 reader and writer |
+| `formats/tg-format-gpif` | Guitar Pro 6 (`.gpx`) and 7/8 (`.gp`) reader, Guitar Pro 7/8 (`.gp`) writer |
+| `formats/tg-format-tg` | TuxGuitar `.tg` 1.0–1.5 binary reader and 2.0 XML reader/writer |
 | `formats/tg-format-midi` | Standard MIDI file importer |
 | `formats/tg-format-musicxml` | MusicXML 4.0 reader and writer (`.musicxml`, compressed `.mxl`) |
 | `formats/tg-format-ptb` | Power Tab 1.7 (`.ptb`) reader |
+| `formats/tg-format-tef` | TablEdit v2 and v3 (`.tef`) reader |
 | `rg-services` | GitHub Releases updater and askit.fun support wall: release check, verified download, self-swap, cached shout-outs; FFmpeg and SoundFont downloads (HTTPS through WinHTTP or curl, no GUI) |
 | `rustguitar-app` | The egui desktop application |
 
@@ -205,7 +207,9 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
   together. Those notes are drawn in cyan (the noteheads and the tab numbers), so the group is visible before
   and while it moves. Clicking an empty staff position enters a note there. Dragging there, or dragging the tablature, still
   selects. Alt+Up and Alt+Down change string. One drag is one undo step.
-* **Copy / cut / paste / delete** with Ctrl+C / Ctrl+X / Ctrl+V / Delete (also in the Edit menu). Each is one undo step.
+* **Copy / cut / paste / delete** with Ctrl+C / Ctrl+X / Ctrl+V / Delete (also in the Edit menu), plus **Paste special…** (`Ctrl+Shift+V`). Each is one undo step.
+  * Clips serialize to the system clipboard (`RUSTGUITAR-CLIP-1`), so you can copy and paste beats or measures across separate RustGuitar windows and songs.
+  * **Paste special** lets you insert new measures before the caret across all tracks (instead of overwriting), copy shared measure headers (tempo, time signature, repeats, markers), and repeat the pasted content up to 64×.
   * Beats paste by *insertion* before the caret (or replace a selected beat range); later beats move on and measures are appended as needed.
   * Measures paste by *replacing* measures of the current track from the caret, in any track, appending measures past the end of the song.
     Content is fitted to the target: notes on strings the track lacks are dropped, and a longer measure is cut at the barline (a pasted
@@ -249,6 +253,10 @@ The range operations live in `tg-model` (`Song::copy_range`, `delete_range`, `pa
   real glyph runs, so printouts are sharp at any resolution. A page larger than the paper is scaled to fit.
 * **Export PDF…** writes the same pages as a PDF with embedded font subsets: text can be selected and searched, and the footer credit
   is a link. A 2-page song takes about 20 ms.
+* **File → Export → SVG (.svg)** renders the same pages through the shared `Canvas` painter into standalone vector SVG.
+* **File → Export → ASCII tablature (.txt)** and **LilyPond (.ly)** export plain-text 80-column tabs and LilyPond 2.24 scores (paired `\Staff` + `\TabStaff` with custom tunings).
+* **File → Save as / Export → Guitar Pro 7/8 (.gp)** writes modern `.gp` GPIF archives alongside `.tg` and `.gp5`.
+* **Track → Amp & tone…** adds per-track guitar and bass amp modeling (`Clean`, `Crunch`, `HighGain`, `Lead`, `Acoustic`, `Bass`) with 2× oversampled tube saturation, 3-band EQ + presence, built-in speaker cabinet voicing or user `.wav` Cabinet IR loading, and stereo reverb — running lock-free in both real-time playback and offline stem/mix export.
 * The screen, the PDF and the printer draw through one painter (`tg-render`), so all three show exactly the same notation.
 * **File → Export → MusicXML** writes every track with a notation and a tab staff (string/fret, tuning, capo), drums as unpitched
   notes, chord symbols with frames, lyrics, repeats and endings, tuplets, two voices and the guitar techniques. Opening a
@@ -377,10 +385,6 @@ These figures come from a 2000-measure, 3-track, 50,000-note song (about 72 minu
 
 TuxGuitar has about 268k lines of Java. These parts are not in RustGuitar yet:
 
-* SVG, LilyPond and ASCII export.
-* TablEdit (`.tef`) import.
-* Paste-special options (TuxGuitar's measure "insert" mode, copying headers), and copying between files through the system clipboard
-  (the clip stays inside the app).
 * Plugins, translations, and the Android app.
 
 License: LGPL-2.1-or-later, same as TuxGuitar.

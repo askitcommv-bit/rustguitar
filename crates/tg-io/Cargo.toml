@@ -14,6 +14,7 @@ tg-format-tg.workspace = true
 tg-format-midi.workspace = true
 tg-format-musicxml.workspace = true
 tg-format-ptb.workspace = true
+tg-format-tef.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

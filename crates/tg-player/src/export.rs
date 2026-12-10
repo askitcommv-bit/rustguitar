@@ -31,6 +31,8 @@ pub struct ExportSpec {
     pub speed: f64,
     /// Tracks in the export, each with its stem file (`None` = only in the mix).
     pub tracks: Vec<(usize, Option<PathBuf>)>,
+    /// Optional per-track guitar/bass amp settings (indexed by song track index).
+    pub track_amps: Vec<(tg_amp::AmpSettings, Option<Arc<[f32]>>)>,
     pub click: Option<PathBuf>,
     /// Audio tracks in the export, each with its stem file (`None` = only in
     /// the mix), and the song time where `seq` starts.
@@ -76,7 +78,7 @@ pub fn export_audio(spec: &ExportSpec, mut progress: impl FnMut(f32) -> bool) ->
     // stems that go into the mix: instrument and audio tracks
     let n_tracks = spec.tracks.len() + spec.audio.len();
     let new_renderer = || {
-        OfflineRenderer::new(
+        OfflineRenderer::with_amps(
             spec.seq.clone(),
             &soundfont,
             spec.sample_rate,
@@ -86,6 +88,7 @@ pub fn export_audio(spec: &ExportSpec, mut progress: impl FnMut(f32) -> bool) ->
             spec.speed,
             &clips,
             spec.audio_origin,
+            &spec.track_amps,
         )
     };
     let mut bufs: Vec<Vec<f32>> = vec![Vec::with_capacity(BLOCK * 2); sources.len()];

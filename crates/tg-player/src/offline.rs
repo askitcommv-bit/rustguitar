@@ -37,6 +37,8 @@ struct Voice {
     engine: Engine,
     /// The synth (instrument and click stems).
     synth: Option<Box<Synthesizer>>,
+    /// Optional per-track guitar/bass amp processor.
+    amp: Option<Box<tg_amp::AmpProcessor>>,
     /// An audio track and its stretcher (audio stems), with the song time
     /// where the sequence starts.
     audio: Option<(crate::AudioClip, Box<tg_stretch::Stretcher>, f64)>,
@@ -81,6 +83,9 @@ impl Voice {
         }
         if cursor < frames {
             synth.render(&mut self.left[cursor..frames], &mut self.right[cursor..frames]);
+        }
+        if let Some(amp) = self.amp.as_mut() {
+            amp.process_stereo(&mut self.left[..frames], &mut self.right[..frames]);
         }
         self.interleave(frames, out)
     }
@@ -169,12 +174,36 @@ impl OfflineRenderer {
         audio: &[crate::AudioClip],
         audio_origin: f64,
     ) -> Result<Self, String> {
+        Self::with_amps(seq, soundfont, sample_rate, sources, track_count, (start, end), speed, audio, audio_origin, &[])
+    }
+
+    /// Same as [`OfflineRenderer::new`], with optional per-track amp processors
+    /// (`track_amps[t]` applies to `StemSource::Track(t)`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_amps(
+        seq: Arc<Sequence>,
+        soundfont: &Arc<SoundFont>,
+        sample_rate: u32,
+        sources: &[StemSource],
+        track_count: usize,
+        (start, end): (f64, f64),
+        speed: f64,
+        audio: &[crate::AudioClip],
+        audio_origin: f64,
+        track_amps: &[(tg_amp::AmpSettings, Option<Arc<[f32]>>)],
+    ) -> Result<Self, String> {
         let speed = speed.clamp(0.1, 4.0);
         let mut settings = SynthesizerSettings::new(sample_rate as i32);
         settings.maximum_polyphony = 128;
-        settings.enable_reverb_and_chorus = true;
         let mut voices = Vec::with_capacity(sources.len());
         for &source in sources {
+            let amp = match source {
+                StemSource::Track(t) => track_amps
+                    .get(t)
+                    .filter(|(s, _)| s.is_active())
+                    .map(|(s, ir)| Box::new(tg_amp::AmpProcessor::new(s.clone(), sample_rate, ir.clone()))),
+                _ => None,
+            };
             let (synth, audio) = match source {
                 StemSource::Audio(i) => {
                     let clip = audio.get(i).ok_or("unknown audio track")?.clone();
@@ -182,6 +211,7 @@ impl OfflineRenderer {
                     (None, Some((clip, st, audio_origin)))
                 }
                 _ => {
+                    settings.enable_reverb_and_chorus = amp.is_none();
                     let mut synth = Box::new(Synthesizer::new(soundfont, &settings).map_err(|e| format!("{e:?}"))?);
                     synth.set_master_volume(0.5);
                     (Some(synth), None)
@@ -194,7 +224,7 @@ impl OfflineRenderer {
             engine.apply(Command::SetTracks(mask.into()), &mut drop_all);
             engine.apply(Command::SetMetronome(source == StemSource::Click), &mut drop_all);
             engine.apply(Command::SetSpeed(speed), &mut drop_all);
-            voices.push(Voice { engine, synth, audio, left: Vec::new(), right: Vec::new(), pending: Vec::new() });
+            voices.push(Voice { engine, synth, amp, audio, left: Vec::new(), right: Vec::new(), pending: Vec::new() });
         }
         let mut r = OfflineRenderer {
             voices,

@@ -19,6 +19,7 @@ tg-render.workspace = true
 tg-chords.workspace = true
 tg-tuner.workspace = true
 tg-audio.workspace = true
+tg-amp.workspace = true
 tg-stretch.workspace = true
 rg-services.workspace = true
 log.workspace = true

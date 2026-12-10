@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 tg-audio.workspace = true
+tg-amp.workspace = true
 tg-stretch.workspace = true
 tg-midi.workspace = true
 log.workspace = true

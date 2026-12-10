@@ -88,9 +88,7 @@ pub fn selection_moves_together(span: Span) -> bool {
 pub fn span_contains(song: &Song, track: usize, measure: usize, beat: usize, span: Span) -> bool {
     match span {
         Span::Measures { first, last } => (first..=last).contains(&measure),
-        Span::Beats { from, to, .. } => song
-            .beat(BeatRef { track, measure, beat })
-            .is_some_and(|b| (from..=to).contains(&b.start)),
+        Span::Beats { from, to, .. } => song.beat(BeatRef { track, measure, beat }).is_some_and(|b| (from..=to).contains(&b.start)),
     }
 }
 
@@ -235,11 +233,8 @@ fn hold_note(song: &Song, track: usize, measure: usize, beat: usize, voice: usiz
 
 fn drum_delta(h: &Held, direction: i32) -> Option<i32> {
     let pitches = drums::staff_pitches();
-    let next = if direction > 0 {
-        pitches.iter().copied().find(|&p| p > h.pitch)
-    } else {
-        pitches.iter().copied().rev().find(|&p| p < h.pitch)
-    }?;
+    let next =
+        if direction > 0 { pitches.iter().copied().find(|&p| p > h.pitch) } else { pitches.iter().copied().rev().find(|&p| p < h.pitch) }?;
     let from = notation::staff_step_of(h.pitch, h.clef, h.key);
     let to = notation::staff_step_of(next, h.clef, h.key);
     let d = to - from;

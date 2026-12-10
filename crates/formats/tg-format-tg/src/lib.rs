@@ -1,9 +1,10 @@
-//! TuxGuitar native file format (`.tg`, version 2.x).
+//! TuxGuitar native file format (`.tg`, versions 1.0–1.5 binary and 2.x zip+XML).
 //!
-//! A `.tg` file is a zip archive with exactly two entries:
+//! A `.tg` 2.x file is a zip archive with exactly two entries:
 //! `version.txt` (`TuxGuitar_file_format 2.0`) and `content.xml`.
-//! Older binary 1.x `.tg` files are detected and rejected with
-//! [`TgError::LegacyFormat`].
+//! Legacy TuxGuitar 1.0–1.5 files are big-endian binary streams with a
+//! UTF-16BE version header (`"TuxGuitar File Format - 1.x"`); those are read
+//! directly and saved as 2.0.
 //!
 //! Time positions: the XML `preciseStart` uses the model's tick unit, but
 //! TuxGuitar's first measure starts one quarter note in, whereas the model
@@ -13,6 +14,7 @@
 mod container;
 mod dom;
 mod error;
+mod legacy;
 mod reader;
 mod tags;
 mod writer;
@@ -22,9 +24,16 @@ pub use error::TgError;
 
 use tg_model::Song;
 
-/// Read a `.tg` (2.x) file. Files with a newer minor version are accepted
-/// (unknown elements are ignored); use [`file_version`] to warn about them.
+/// Read a `.tg` file (1.0–1.5 binary or 2.x zip+XML). Files with a newer 2.x
+/// minor version are accepted (unknown elements are ignored); use
+/// [`file_version`] to warn about them.
 pub fn read(bytes: &[u8]) -> Result<Song, TgError> {
+    if legacy::is_supported_legacy(bytes) {
+        return legacy::read_legacy(bytes);
+    }
+    if let Some((header, _)) = legacy::probe_utf16_header(bytes) {
+        return Err(TgError::LegacyFormat(header));
+    }
     if let Some(header) = container::legacy_header(bytes) {
         return Err(TgError::LegacyFormat(header));
     }
@@ -38,10 +47,10 @@ pub fn write(song: &Song) -> Result<Vec<u8>, TgError> {
     container::pack(&write_xml(song))
 }
 
-/// True if the bytes look like a TuxGuitar 2.x file (zip with a valid
-/// `version.txt` of major version 2), like TuxGuitar's format detector.
+/// True if the bytes look like a TuxGuitar file (2.x zip with a valid
+/// `version.txt` of major version 2, or a supported 1.0–1.5 binary stream).
 pub fn is_tg(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"PK") && file_version(bytes).is_some_and(|v| v.major == FORMAT_MAJOR)
+    legacy::is_supported_legacy(bytes) || (bytes.starts_with(b"PK") && file_version(bytes).is_some_and(|v| v.major == FORMAT_MAJOR))
 }
 
 /// The format version declared in `version.txt`, if readable.

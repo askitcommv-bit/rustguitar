@@ -385,6 +385,7 @@ impl App {
             })
             .collect();
         let audio_origin = self.playback.export_origin(song, w.loop_only);
+        let track_amps = self.export_track_amps(prefs.sample_rate);
         let spec = ExportSpec {
             audio,
             audio_origin,
@@ -395,6 +396,7 @@ impl App {
             range,
             speed: if w.at_speed { speed } else { 1.0 },
             tracks,
+            track_amps,
             click: prefs.click.then(|| file("click")),
             mix: prefs.mix.then(|| file("mix")),
             container,

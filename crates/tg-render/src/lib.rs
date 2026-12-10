@@ -12,6 +12,7 @@ pub mod page;
 pub mod palette;
 pub mod pdf;
 pub mod score;
+pub mod svg;
 
 pub use canvas::{Align, Anchor, Canvas, Color, Font, Point, Rect, Scaled, pt};
 pub use palette::Palette;

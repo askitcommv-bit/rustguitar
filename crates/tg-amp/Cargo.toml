@@ -1,0 +1,8 @@
+[package]
+name = "tg-amp"
+description = "Lightweight real-time guitar/bass amp, cabinet and reverb DSP chain for RustGuitar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

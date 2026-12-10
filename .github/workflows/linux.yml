@@ -1,0 +1,42 @@
+# Prebuilt Linux x86_64 release tarball, on a manual run or a v* tag.
+# Built on ubuntu-22.04 for broad glibc compatibility across Linux distributions.
+name: Linux build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev desktop-file-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - name: Package
+        run: bash scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustguitar-linux-x86_64
+          path: |
+            dist/*-linux-*.tar.gz
+            dist/*-linux-*.tar.gz.sha256
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/*-linux-*.tar.gz dist/*-linux-*.tar.gz.sha256 --clobber
+          else
+            echo "No release for ${GITHUB_REF_NAME}; the artifacts are on the workflow run."
+          fi
