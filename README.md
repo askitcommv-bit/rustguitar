@@ -236,6 +236,7 @@ Every crate below the app is free of GUI code and has its own tests (`cargo test
   * Pasted content never starts tied to the note before it.
 * **Panels & focus mode:** the top-bar **Panels** button consolidates every docked panel (Edit, Instrument, **Tracks**), floating tool (Amp & tone, Tuner, Lyrics), and score toggle in one place, with one-tap **Focus score** (hides all panels for full-screen reading) and **Show default** presets.
 * **Master volume & mute:** the top-bar speaker button gives quick access to the global volume slider and one-click app mute (right-click toggles mute directly), scaling and muting the synth, amp/reverb tails, metronome, preview notes, and imported audio tracks together.
+* **Quick tempo & speed:** clicking the top-bar tempo readout (`♩ 120`) opens a popover with a BPM slider, `-10 / -5 / -1 / +1 / +5 / +10` nudge buttons, Tap Tempo, a "To end of song" option, and playback speed presets.
 * **View → All tracks** stacks every track's staff in each system. Measures share their widths and beats at the same tick line up across
   tracks (each measure is spaced on the union of its tracks' beat starts). Clicking a staff makes that track current.
 * **Hide a track from the all-tracks view:** right-click it in the track list and untick "Show in all-tracks view". It keeps
