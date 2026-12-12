@@ -17,7 +17,6 @@ const GAP: f32 = 16.0;
 
 /// Layout memory of the top bar: widths measured last frame decide this
 /// frame's arrangement (0 = not measured yet).
-#[derive(Default)]
 pub(super) struct ChromeState {
     menus_w: f32,
     /// Transport as last drawn, to centre it.
@@ -25,6 +24,26 @@ pub(super) struct ChromeState {
     /// Transport with every control, to decide when to drop some.
     transport_full_w: f32,
     right_w: f32,
+    /// Tempo popover state: whether edits propagate to the end of the song.
+    tempo_to_end: bool,
+    /// In-flight BPM while dragging the tempo slider (committed once on release).
+    tempo_drag: Option<f32>,
+    /// Recent tap timestamps for Tap Tempo.
+    tap_times: Vec<std::time::Instant>,
+}
+
+impl Default for ChromeState {
+    fn default() -> Self {
+        ChromeState {
+            menus_w: 0.0,
+            transport_w: 0.0,
+            transport_full_w: 0.0,
+            right_w: 0.0,
+            tempo_to_end: true,
+            tempo_drag: None,
+            tap_times: Vec::new(),
+        }
+    }
 }
 
 impl App {
@@ -97,7 +116,6 @@ impl App {
     }
 
     fn transport(&mut self, ui: &mut Ui, compact: bool) {
-        let t = Tokens::of(ui);
         ui.spacing_mut().item_spacing.x = 2.0;
         if widgets::icon_button(ui, Icon::ToStart, "Back to the start").clicked() {
             self.editor.goto(&self.doc.song, self.editor.caret.track, 0, 0);
@@ -126,15 +144,141 @@ impl App {
         ui.add_space(8.0);
         widgets::readout(ui, &format!("{} / {}", clock(self.playback.elapsed()), clock(self.playback.length())), 128.0);
         ui.add_space(6.0);
-        if !compact {
-            let m = self.playback.score_position(&self.doc.song).map(|(m, _)| m).unwrap_or(self.editor.caret.measure);
-            let bpm = self.doc.song.headers.get(m).map(|h| h.tempo.quarter_bpm()).unwrap_or(120.0) * self.playback.player.speed();
-            ui.label(RichText::new(format!("♩ {bpm:.0}")).color(t.text_muted)).on_hover_text("Tempo at the playing measure");
-            ui.add_space(6.0);
-        }
+        self.tempo_button(ui);
+        ui.add_space(4.0);
         self.metronome_button(ui);
         widgets::icon_toggle(ui, &mut self.playback.count_in, Icon::CountIn, "Count-in before playing");
         self.loop_controls(ui, compact);
+    }
+
+    /// Clickable tempo pill (`♩ 120`). Opens a popover to edit the song's written
+    /// tempo (BPM slider, nudge buttons, Tap Tempo) or adjust playback speed.
+    fn tempo_button(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        let m = self.playback.score_position(&self.doc.song).map(|(m, _)| m).unwrap_or(self.editor.caret.measure);
+        let written_bpm = self.doc.song.headers.get(m).map(|h| h.tempo.quarter_bpm()).unwrap_or(120.0);
+        let speed = self.playback.player.speed();
+        let effective_bpm = written_bpm * speed;
+        let label = format!("♩ {effective_bpm:.0}");
+        let tip = if (speed - 1.0).abs() > 0.005 {
+            format!("Tempo: {effective_bpm:.0} BPM ({written_bpm:.0} BPM at {:.0}% speed) - click to change", speed * 100.0)
+        } else {
+            format!("Tempo: {written_bpm:.0} BPM - click to change")
+        };
+
+        let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(13.0), t.text);
+        let size = vec2((galley.size().x + 16.0).max(58.0), 28.0);
+        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+        let popup_open = egui::Popup::is_id_open(ui.ctx(), r.id.with("tempo_popup"));
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            let pressed = r.is_pointer_button_down_on();
+            let bg = if popup_open {
+                t.accent_soft
+            } else if pressed {
+                t.control_hover
+            } else if r.hovered() {
+                t.control
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            if bg != egui::Color32::TRANSPARENT {
+                p.rect_filled(rect, 6.0, bg);
+            }
+            let fg = if popup_open {
+                t.accent
+            } else if r.hovered() {
+                t.text
+            } else {
+                t.text_muted.lerp_to_gamma(t.text, 0.55)
+            };
+            p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, fg);
+        }
+        let r = r.on_hover_text(tip);
+
+        egui::Popup::from_toggle_button_response(&r)
+            .id(r.id.with("tempo_popup"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(240.0);
+                let caret_m = self.editor.caret.measure.min(self.doc.song.headers.len().saturating_sub(1));
+                let cur_bpm = self.doc.song.headers.get(caret_m).map(|h| h.tempo.quarter_bpm() as f32).unwrap_or(120.0);
+                let to_end = self.chrome.tempo_to_end;
+
+                widgets::section(ui, &format!("Song tempo (bar {})", caret_m + 1));
+                let mut bpm = self.chrome.tempo_drag.unwrap_or(cur_bpm);
+                let slider = ui.add(egui::Slider::new(&mut bpm, 30.0..=300.0).step_by(1.0).suffix(" BPM"));
+                if slider.dragged() {
+                    self.chrome.tempo_drag = Some(bpm);
+                } else if slider.drag_stopped() || slider.changed() {
+                    self.chrome.tempo_drag = None;
+                    self.set_song_tempo(caret_m, bpm.round(), to_end);
+                } else if !slider.has_focus() {
+                    self.chrome.tempo_drag = None;
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for delta in [-10i32, -5, -1, 1, 5, 10] {
+                        let text = if delta > 0 { format!("+{delta}") } else { format!("{delta}") };
+                        if ui.add(egui::Button::new(text).min_size(vec2(30.0, 24.0))).clicked() {
+                            let next = (cur_bpm.round() + delta as f32).clamp(20.0, 360.0);
+                            self.set_song_tempo(caret_m, next, to_end);
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new("Tap tempo").min_size(vec2(84.0, 26.0)))
+                        .on_hover_text("Tap repeatedly on the beat to set the song tempo")
+                        .clicked()
+                    {
+                        let now = std::time::Instant::now();
+                        if self.chrome.tap_times.last().is_some_and(|prev| now.duration_since(*prev).as_secs_f64() > 2.0) {
+                            self.chrome.tap_times.clear();
+                        }
+                        self.chrome.tap_times.push(now);
+                        if self.chrome.tap_times.len() > 8 {
+                            self.chrome.tap_times.remove(0);
+                        }
+                        if self.chrome.tap_times.len() >= 2 {
+                            let span = now.duration_since(self.chrome.tap_times[0]).as_secs_f64();
+                            let beats = (self.chrome.tap_times.len() - 1) as f64;
+                            if span > 0.05 {
+                                let tapped = (60.0 * beats / span).round().clamp(30.0, 300.0) as f32;
+                                self.set_song_tempo(caret_m, tapped, to_end);
+                            }
+                        }
+                    }
+                    ui.checkbox(&mut self.chrome.tempo_to_end, "To end of song");
+                });
+
+                ui.separator();
+                widgets::section(ui, "Playback speed");
+                let trainer_active = self.playback.trainer().is_some();
+                ui.add_enabled_ui(!trainer_active, |ui| {
+                    let mut pct = (self.playback.player.speed() * 100.0) as f32;
+                    if ui.add(egui::Slider::new(&mut pct, 25.0..=200.0).step_by(5.0).suffix("%")).changed() {
+                        self.playback.player.set_speed(pct as f64 / 100.0);
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for preset in [50u32, 75, 100, 125] {
+                            let active = ((self.playback.player.speed() * 100.0).round() as u32) == preset;
+                            if ui.selectable_label(active, format!("{preset}%")).clicked() {
+                                self.playback.player.set_speed(preset as f64 / 100.0);
+                            }
+                        }
+                    });
+                });
+                if trainer_active {
+                    ui.weak("Controlled by Speed trainer while looping.");
+                }
+            });
     }
 
     /// Metronome toggle. Right-click sets the click volume; while playing,

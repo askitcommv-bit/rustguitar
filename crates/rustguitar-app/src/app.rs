@@ -609,6 +609,26 @@ impl App {
         self.playback.player.set_master_volume(vol);
     }
 
+    pub(super) fn set_song_tempo(&mut self, measure: usize, bpm: f32, to_end: bool) {
+        if measure >= self.doc.song.headers.len() {
+            return;
+        }
+        let target = Tempo::quarter(bpm);
+        if self.doc.song.headers[measure].tempo == target && !to_end {
+            return;
+        }
+        self.doc.edit_song("Tempo", |s| {
+            let old = s.headers[measure].tempo;
+            for i in measure..s.headers.len() {
+                if i > measure && (!to_end || s.headers[i].tempo != old) {
+                    break;
+                }
+                s.headers[i].tempo = target;
+            }
+            true
+        });
+    }
+
     // -------------------------------------------------------------- editing
 
     fn after_edit(&mut self) {
@@ -1469,16 +1489,7 @@ impl App {
                 }
             }
             DialogResult::Tempo { measure, bpm, to_end } => {
-                self.doc.edit_song("Tempo", |s| {
-                    let old = s.headers[measure].tempo;
-                    for i in measure..s.headers.len() {
-                        if i > measure && (!to_end || s.headers[i].tempo != old) {
-                            break;
-                        }
-                        s.headers[i].tempo = Tempo::quarter(bpm);
-                    }
-                    true
-                });
+                self.set_song_tempo(measure, bpm, to_end);
             }
             DialogResult::TimeSignature { measure, ts, to_end } => {
                 self.doc.edit_song("Time signature", |s| {
