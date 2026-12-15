@@ -14,8 +14,14 @@ echo "RustGuitar ${version} (build ${build})"
 export MACOSX_DEPLOYMENT_TARGET=11.0
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
+# No local paths in the shipped binary (scripts/lib/local-paths.sh). Stripping the debug info also
+# drops the linker's list of object-file paths, which no rustc flag rewrites.
+. "$root/scripts/lib/local-paths.sh"
+export_remap_rustflags "$root"
+export CARGO_PROFILE_RELEASE_STRIP=debuginfo
 cargo build --release --locked -p rustguitar --target aarch64-apple-darwin
 cargo build --release --locked -p rustguitar --target x86_64-apple-darwin
+unset CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_RELEASE_STRIP
 
 app="dist/RustGuitar.app"
 rm -rf "$app"
@@ -26,6 +32,7 @@ lipo -create \
     target/x86_64-apple-darwin/release/rustguitar \
     -output "$app/Contents/MacOS/rustguitar"
 chmod +x "$app/Contents/MacOS/rustguitar"
+assert_no_local_paths "$app/Contents/MacOS/rustguitar" "$root"
 
 sed -e "s/@VERSION@/${version}/g" -e "s/@BUILD@/${build}/g" \
     scripts/macos/Info.plist.in > "$app/Contents/Info.plist"

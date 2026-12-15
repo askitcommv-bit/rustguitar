@@ -27,6 +27,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+. (Join-Path $PSScriptRoot "lib\LocalPaths.ps1")
 
 $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
 $exe = if ($onWindows) { ".exe" } else { "" }
@@ -125,8 +126,9 @@ $builtLibs = @()
 foreach ($a in $targetAbis) {
     $triple = $abiMap[$a]
     Write-Host "Building librustguitar.so for $a ($triple, $profile)..."
-    # 16 KB page alignment required for Android 15+ devices (backwards compatible with 4 KB devices).
-    $env:CARGO_ENCODED_RUSTFLAGS = "-Clink-arg=-Wl,-z,max-page-size=16384"
+    # 16 KB page alignment required for Android 15+ devices (backwards compatible with 4 KB devices),
+    # and no local paths in the library (lib\LocalPaths.ps1).
+    $env:CARGO_ENCODED_RUSTFLAGS = (@("-Clink-arg=-Wl,-z,max-page-size=16384") + (Get-RemapRustFlags $root)) -join [char]0x1f
     if (-not $Debug) {
         $env:CARGO_PROFILE_RELEASE_STRIP = "symbols"
     }
@@ -140,6 +142,7 @@ foreach ($a in $targetAbis) {
     }
     $so = Join-Path $root "target\$triple\$profile\lib$libName.so"
     if (-not (Test-Path $so)) { throw "Expected native library not found: $so" }
+    if (-not $Debug) { Assert-NoLocalPaths $so $root }
     $builtLibs += ,@($a, $so)
 }
 

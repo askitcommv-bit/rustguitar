@@ -11,9 +11,11 @@ arch=$(uname -m)
 build=$(git rev-list --count HEAD 2>/dev/null || echo 0)
 echo "RustGuitar ${version} (build ${build}, linux-${arch})"
 
-cargo build --release --locked -p rustguitar
+# No local paths in the shipped binary (scripts/lib/local-paths.sh); checked after strip.
+. "$root/scripts/lib/local-paths.sh"
+(export_remap_rustflags "$root" && cargo build --release --locked -p rustguitar)
 
-exe="target/release/rustguitar"
+exe="${CARGO_TARGET_DIR:-target}/release/rustguitar"
 [ -x "$exe" ] || { echo "Missing $exe" >&2; exit 1; }
 
 name="RustGuitar-v${version}-linux-${arch}"
@@ -29,6 +31,7 @@ else
     cp "$exe" "$pkg/rustguitar"
 fi
 chmod 755 "$pkg/rustguitar"
+assert_no_local_paths "$pkg/rustguitar" "$root"
 
 cp assets/linux/fun.askit.RustGuitar.desktop "$pkg/assets/linux/"
 cp assets/linux/fun.askit.RustGuitar.xml "$pkg/assets/linux/"
