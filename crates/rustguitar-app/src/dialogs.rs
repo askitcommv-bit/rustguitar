@@ -6,7 +6,7 @@ use tg_model::*;
 
 pub enum Dialog {
     SongInfo(SongInfo),
-    Track { index: usize, props: TrackProps, channel: Channel },
+    Track { index: usize, props: TrackProps, channel: Channel, retuning: Retuning },
     Tempo { measure: usize, bpm: f32, to_end: bool },
     TimeSignature { measure: usize, numerator: u8, denominator: NoteValue, to_end: bool },
     KeySignature { measure: usize, key: i8, clef: Clef, to_end: bool },
@@ -34,8 +34,35 @@ impl TrackProps {
         TrackProps { name: t.name.clone(), color: t.color, offset: t.offset, max_fret: t.max_fret, strings: t.strings.clone() }
     }
 
+    /// Write into track `index` of `song`, whose channel is already set.
+    /// `opened` is that track as the dialog opened it (and whether it was a
+    /// kit). Once the tuning is involved the notes are rebuilt from it, so
+    /// the score previews exactly what OK keeps (`retune`), and going back to
+    /// the old tuning brings every note back, even those on a string removed
+    /// in between.
+    pub fn write(&self, song: &mut Song, index: usize, opened: Option<(&Track, bool)>, retune: Retune) {
+        let Some(t) = song.tracks.get_mut(index) else { return };
+        let retuned = opened.filter(|(o, _)| o.strings != self.strings || t.strings != o.strings);
+        if let Some((o, _)) = retuned {
+            t.measures = o.measures.clone();
+            t.strings = o.strings.clone();
+        }
+        self.apply_to(t);
+        if retune == Retune::KeepPitch
+            && let Some((o, was_kit)) = retuned
+            && o.strings != self.strings
+            && !was_kit
+            && !song.track_is_percussion(index)
+        {
+            // compensate the tuning only: a Transpose (offset) change made in
+            // the same dialog still changes how the track sounds
+            let from = Track { offset: self.offset, ..o.clone() };
+            song.transpose_to_tuning(index, &from);
+        }
+    }
+
     /// Write back; notes on strings that no longer exist are dropped.
-    pub fn apply_to(&self, t: &mut Track) {
+    fn apply_to(&self, t: &mut Track) {
         t.name = self.name.clone();
         t.color = self.color;
         t.offset = self.offset;
@@ -54,6 +81,37 @@ impl TrackProps {
     }
 }
 
+/// What a tuning change does to the notes already written on the track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retune {
+    /// Move each note to the fret that keeps its pitch on the new tuning.
+    KeepPitch,
+    /// Keep the tab as written: the notes sound in the new tuning.
+    KeepFrets,
+}
+
+/// The track dialog's answer to "the tuning changed: what about the notes?",
+/// asked inline as soon as the strings differ from the ones it opened with.
+#[derive(Clone, Debug)]
+pub struct Retuning {
+    /// The open strings when the dialog opened.
+    pub from: Vec<GuitarString>,
+    /// Only a track with notes has anything to keep.
+    pub has_notes: bool,
+    pub mode: Retune,
+}
+
+impl Retuning {
+    pub fn new(from: &[GuitarString], has_notes: bool) -> Self {
+        Retuning { from: from.to_vec(), has_notes, mode: Retune::KeepPitch }
+    }
+
+    /// Whether the choice matters for these strings.
+    pub fn applies(&self, strings: &[GuitarString]) -> bool {
+        self.has_notes && self.from != strings
+    }
+}
+
 pub enum DialogResult {
     SongInfo(SongInfo),
     /// Applied as the user edits (`commit` = false) and once more on OK (`commit` = true).
@@ -61,6 +119,7 @@ pub enum DialogResult {
         index: usize,
         props: TrackProps,
         channel: Channel,
+        retune: Retune,
         commit: bool,
     },
     Tempo {
@@ -143,15 +202,22 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool, tunings: &mut 
                         result = Some(DialogResult::SongInfo(info.clone()));
                     }
                 }
-                Dialog::Track { index, props, channel } => {
-                    let before = (props.clone(), channel.clone());
-                    track_form(ui, props, channel, tunings);
-                    if (props.clone(), channel.clone()) != before {
-                        result = Some(DialogResult::Track { index: *index, props: props.clone(), channel: channel.clone(), commit: false });
+                Dialog::Track { index, props, channel, retuning } => {
+                    let before = (props.clone(), channel.clone(), retuning.mode);
+                    track_form(ui, props, channel, retuning, tunings);
+                    let track = |commit| DialogResult::Track {
+                        index: *index,
+                        props: props.clone(),
+                        channel: channel.clone(),
+                        retune: retuning.mode,
+                        commit,
+                    };
+                    if (props.clone(), channel.clone(), retuning.mode) != before {
+                        result = Some(track(false));
                     }
                     ok = track_buttons(ui, close);
                     if ok {
-                        result = Some(DialogResult::Track { index: *index, props: props.clone(), channel: channel.clone(), commit: true });
+                        result = Some(track(true));
                     }
                 }
                 Dialog::Tempo { measure, bpm, to_end } => {
@@ -337,7 +403,13 @@ fn track_buttons(ui: &mut egui::Ui, close: &mut bool) -> bool {
 }
 
 /// Track properties: name and colour, the sound, the neck, the tuning.
-fn track_form(ui: &mut egui::Ui, t: &mut TrackProps, ch: &mut Channel, tunings: &mut Vec<crate::tunings::CustomTuning>) {
+fn track_form(
+    ui: &mut egui::Ui,
+    t: &mut TrackProps,
+    ch: &mut Channel,
+    retuning: &mut Retuning,
+    tunings: &mut Vec<crate::tunings::CustomTuning>,
+) {
     use crate::ui_kit::widgets;
     let tk = crate::ui_kit::Tokens::of(ui);
     ui.set_width(380.0);
@@ -393,8 +465,38 @@ fn track_form(ui: &mut egui::Ui, t: &mut TrackProps, ch: &mut Channel, tunings: 
     }
     widgets::section(ui, "Tuning");
     tuning_presets(ui, t, tunings);
+    retune_choice(ui, retuning, &t.strings, &tk);
     ui.add_space(4.0);
     string_list(ui, t, &tk);
+}
+
+/// Keep the notes' pitch or their frets when the tuning changes. Always
+/// shown on a track with notes (greyed until the tuning differs), so the
+/// window does not grow and move under the pointer mid-edit.
+fn retune_choice(ui: &mut egui::Ui, r: &mut Retuning, strings: &[GuitarString], tk: &crate::ui_kit::Tokens) {
+    use crate::ui_kit::widgets;
+    if !r.has_notes {
+        return;
+    }
+    let on = r.applies(strings);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if !on {
+            ui.multiply_opacity(0.55);
+        }
+        ui.label(egui::RichText::new("Notes").color(tk.text_muted));
+        ui.add_space(8.0);
+        let options = [
+            (Retune::KeepPitch, "Keep pitch, move frets", "Each note moves to the fret that sounds the same pitch on the new tuning"),
+            (Retune::KeepFrets, "Keep fret numbers", "The tab stays as written; the notes sound in the new tuning"),
+        ];
+        for (mode, label, tip) in options {
+            let tip = if on { tip } else { "Applies once you change the tuning" };
+            if widgets::chip(ui, label, None, r.mode == mode, on, tip).clicked() {
+                r.mode = mode;
+            }
+        }
+    });
 }
 
 /// The strings, highest first as in the tab: number, note with − / +
@@ -553,3 +655,119 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+wheel", "Zoom"),
     ("Wheel / Shift+wheel", "Scroll sideways in horizontal view"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: BeatRef = BeatRef { track: 0, measure: 0, beat: 0 };
+    const DROP_D: [u8; 6] = [64, 59, 55, 50, 45, 38];
+
+    /// A guitar with the open low E and the open high E in one beat.
+    fn song() -> Song {
+        let mut song = Song::new_default();
+        let m = &mut song.tracks[0].measures[0];
+        m.beats.clear();
+        m.beats.push(Beat::rest(0, Duration::new(NoteValue::Quarter)));
+        song.set_note(AT, 0, 6, 0);
+        song.set_note(AT, 0, 1, 0);
+        song
+    }
+
+    fn strings(values: &[u8]) -> Vec<GuitarString> {
+        values.iter().map(|&value| GuitarString { value }).collect()
+    }
+
+    /// Track 0 as the dialog would leave it, starting from `opened`.
+    fn preview(opened: &Song, edit: impl Fn(&mut TrackProps), retune: Retune) -> Song {
+        let mut props = TrackProps::of(&opened.tracks[0]);
+        edit(&mut props);
+        let mut live = opened.clone();
+        props.write(&mut live, 0, Some((&opened.tracks[0], false)), retune);
+        live
+    }
+
+    fn fret(song: &Song, string: u8) -> Option<u8> {
+        song.note(AT, 0, string).map(|n| n.fret)
+    }
+
+    #[test]
+    fn keep_pitch_moves_the_frets_to_drop_d() {
+        let opened = song();
+        let live = preview(&opened, |p| p.strings = strings(&DROP_D), Retune::KeepPitch);
+        assert_eq!(fret(&live, 6), Some(2), "low E is now the 2nd fret of the D string");
+        assert_eq!(fret(&live, 1), Some(0));
+    }
+
+    #[test]
+    fn keep_frets_leaves_the_tab_as_written() {
+        let opened = song();
+        let live = preview(&opened, |p| p.strings = strings(&DROP_D), Retune::KeepFrets);
+        assert_eq!(fret(&live, 6), Some(0));
+        assert_eq!(live.tracks[0].strings, strings(&DROP_D));
+    }
+
+    #[test]
+    fn switching_the_choice_and_back_restores_the_notes() {
+        let opened = song();
+        let mut props = TrackProps::of(&opened.tracks[0]);
+        let mut live = opened.clone();
+        let from = Some((&opened.tracks[0], false));
+        props.strings = strings(&DROP_D);
+        props.write(&mut live, 0, from, Retune::KeepPitch);
+        props.write(&mut live, 0, from, Retune::KeepFrets);
+        assert_eq!(fret(&live, 6), Some(0), "keep frets after keep pitch starts again from the opened notes");
+        props.strings = opened.tracks[0].strings.clone();
+        props.write(&mut live, 0, from, Retune::KeepPitch);
+        assert_eq!(live.tracks[0], opened.tracks[0], "back to the old tuning, back to the old track");
+    }
+
+    #[test]
+    fn a_removed_string_brings_its_notes_back() {
+        let opened = song();
+        let mut props = TrackProps::of(&opened.tracks[0]);
+        let mut live = opened.clone();
+        let from = Some((&opened.tracks[0], false));
+        props.strings.pop();
+        props.write(&mut live, 0, from, Retune::KeepFrets);
+        assert_eq!(fret(&live, 6), None, "no 6th string");
+        props.strings = opened.tracks[0].strings.clone();
+        props.write(&mut live, 0, from, Retune::KeepFrets);
+        assert_eq!(fret(&live, 6), Some(0));
+    }
+
+    #[test]
+    fn a_transpose_change_is_not_compensated() {
+        let opened = song();
+        let live = preview(
+            &opened,
+            |p| {
+                p.strings = strings(&DROP_D);
+                p.offset = -2;
+            },
+            Retune::KeepPitch,
+        );
+        assert_eq!(fret(&live, 6), Some(2), "only the tuning is compensated, the offset still sounds");
+    }
+
+    #[test]
+    fn a_kit_keeps_its_notes() {
+        let mut opened = song();
+        opened.channels[0].bank = Channel::PERCUSSION_BANK;
+        let mut props = TrackProps::of(&opened.tracks[0]);
+        props.strings = strings(&DROP_D);
+        let mut live = opened.clone();
+        props.write(&mut live, 0, Some((&opened.tracks[0], true)), Retune::KeepPitch);
+        assert_eq!(fret(&live, 6), Some(0));
+    }
+
+    #[test]
+    fn the_choice_matters_only_for_a_changed_tuning_with_notes() {
+        let opened = song();
+        let r = Retuning::new(&opened.tracks[0].strings, true);
+        assert!(!r.applies(&opened.tracks[0].strings));
+        assert!(r.applies(&strings(&DROP_D)));
+        assert!(!Retuning::new(&opened.tracks[0].strings, false).applies(&strings(&DROP_D)));
+        assert_eq!(r.mode, Retune::KeepPitch, "keep pitch is the default");
+    }
+}

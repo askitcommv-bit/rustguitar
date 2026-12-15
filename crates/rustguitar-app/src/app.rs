@@ -89,13 +89,6 @@ enum AfterDiscard {
     Quit,
 }
 
-/// The tuning question opened this frame, so the Enter that submitted the
-/// track dialog must not also answer it.
-struct TuningAsk {
-    index: usize,
-    just_opened: bool,
-}
-
 pub struct App {
     doc: Document,
     editor: Editor,
@@ -124,8 +117,6 @@ pub struct App {
     /// The song (and whether it had unsaved changes) when the track dialog
     /// opened, or when OK last committed; its edits apply live.
     track_edit_before: Option<(Song, bool)>,
-    /// Waiting for transpose / keep-frets after OK on a changed tuning.
-    tuning_ask: Option<TuningAsk>,
     /// In-score lyric field (Y) and the Lyrics panel (Shift+Y), `app/lyrics.rs`.
     lyric_typing: Option<lyrics::LyricTyping>,
     lyrics_panel: lyrics::LyricsPanel,
@@ -239,7 +230,6 @@ impl App {
             ui_ms: 0.0,
             loop_seen_span: None,
             track_edit_before: None,
-            tuning_ask: None,
             lyric_typing: None,
             lyrics_panel: Default::default(),
             print: Default::default(),
@@ -1339,24 +1329,23 @@ impl App {
     fn open_track_dialog(&mut self, t: usize) {
         let track = &self.doc.song.tracks[t];
         let channel = self.doc.song.channel(track.channel_id).cloned().unwrap_or_else(|| Channel::new(track.channel_id, 25));
-        self.dialog = Some(Dialog::Track { index: t, props: dialogs::TrackProps::of(track), channel });
+        let retuning = dialogs::Retuning::new(&track.strings, track_has_notes(track));
+        self.dialog = Some(Dialog::Track { index: t, props: dialogs::TrackProps::of(track), channel, retuning });
         self.track_edit_before = Some(((*self.doc.song).clone(), self.doc.dirty));
-        self.tuning_ask = None;
     }
 
     /// Apply track properties right away: the score and the next rebuild see
     /// them at once, and an instrument change is sent to the synth directly so
     /// it is heard without waiting for the rebuild.
-    fn apply_track_props(&mut self, index: usize, props: &dialogs::TrackProps, channel: &Channel) {
+    fn apply_track_props(&mut self, index: usize, props: &dialogs::TrackProps, channel: &Channel, retune: dialogs::Retune) {
         let old = self.doc.song.channel(channel.id).cloned();
+        let opened = self.track_edit_before.as_ref().and_then(|(s, _)| Some((s.tracks.get(index)?, s.track_is_percussion(index))));
         self.doc.tweak(|s| {
-            if let Some(t) = s.tracks.get_mut(index) {
-                props.apply_to(t);
-            }
             match s.channel_mut(channel.id) {
                 Some(c) => *c = channel.clone(),
                 None => s.channels.push(channel.clone()),
             }
+            props.write(s, index, opened, retune);
         });
         if old.as_ref().is_none_or(|o| o.program != channel.program || o.bank != channel.bank) {
             self.live_program(channel);
@@ -1386,7 +1375,6 @@ impl App {
 
     /// The track dialog closed without OK: undo its live changes.
     fn cancel_track_dialog(&mut self) {
-        self.tuning_ask = None;
         if let Some((before, was_dirty)) = self.track_edit_before.take() {
             let channels = before.channels.clone();
             self.doc.revert_to(before);
@@ -1405,70 +1393,6 @@ impl App {
         self.track_edit_before = Some(((*self.doc.song).clone(), self.doc.dirty));
     }
 
-    /// A pitched string track (guitar, bass, anything that is not a kit)
-    /// whose open strings changed since the dialog opened or the last OK,
-    /// and which already has notes.
-    fn tuning_change_should_ask(&self, index: usize) -> bool {
-        let Some((before, _)) = &self.track_edit_before else { return false };
-        let Some(old) = before.tracks.get(index) else { return false };
-        let Some(new) = self.doc.song.tracks.get(index) else { return false };
-        old.strings != new.strings
-            && !before.track_is_percussion(index)
-            && !self.doc.song.track_is_percussion(index)
-            && track_has_notes(old)
-    }
-
-    fn answer_tuning(&mut self, transpose: bool) {
-        let Some(ask) = self.tuning_ask.take() else { return };
-        if transpose && let Some(old) = self.track_edit_before.as_ref().and_then(|(s, _)| s.tracks.get(ask.index).cloned()) {
-            self.doc.tweak(|s| s.transpose_to_tuning(ask.index, &old));
-            self.editor.caret.clamp(&self.doc.song);
-        }
-        if let Some((before, _)) = self.track_edit_before.take() {
-            self.finish_track_commit(before);
-        }
-    }
-
-    /// "Shift the frets?" after a tuning change. Escape and dismissing the
-    /// window keep the fret numbers.
-    fn ask_tuning(&mut self, ctx: &egui::Context, t: Tokens) {
-        let Some(ask) = self.tuning_ask.as_mut() else { return };
-        let accept_keys = !ask.just_opened;
-        ask.just_opened = false;
-        enum Choice {
-            Transpose,
-            Keep,
-        }
-        let mut choice = None;
-        let modal = egui::Modal::new(egui::Id::unique("transpose_tuning")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.label(RichText::new("Transpose the tablature?").size(16.0).strong().color(t.text));
-            ui.add_space(4.0);
-            ui.label(RichText::new("The tuning changed. Shift the frets so the notes keep the same pitch?").color(t.text_muted));
-            ui.add_space(14.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let size = vec2(120.0, 28.0);
-                let yes = egui::Button::new(RichText::new("Transpose").color(egui::Color32::WHITE)).fill(t.accent).min_size(size);
-                if ui.add(yes).clicked() || (accept_keys && ui.input(|i| i.key_pressed(Key::Enter))) {
-                    choice = Some(Choice::Transpose);
-                }
-                if ui.add(egui::Button::new("Keep frets").min_size(size)).clicked()
-                    || (accept_keys && ui.input(|i| i.key_pressed(Key::Escape)))
-                {
-                    choice = Some(Choice::Keep);
-                }
-            });
-        });
-        if choice.is_none() && modal.should_close() {
-            choice = Some(Choice::Keep);
-        }
-        match choice {
-            None => {}
-            Some(Choice::Transpose) => self.answer_tuning(true),
-            Some(Choice::Keep) => self.answer_tuning(false),
-        }
-    }
-
     fn apply_dialog(&mut self, r: DialogResult) {
         match r {
             DialogResult::SongInfo(info) => {
@@ -1477,14 +1401,9 @@ impl App {
                     true
                 });
             }
-            DialogResult::Track { index, props, channel, commit } => {
-                self.apply_track_props(index, &props, &channel);
-                if commit && self.tuning_change_should_ask(index) && self.tuning_ask.is_none() {
-                    self.tuning_ask = Some(TuningAsk { index, just_opened: true });
-                } else if commit
-                    && self.tuning_ask.is_none()
-                    && let Some((before, _)) = self.track_edit_before.take()
-                {
+            DialogResult::Track { index, props, channel, retune, commit } => {
+                self.apply_track_props(index, &props, &channel, retune);
+                if commit && let Some((before, _)) = self.track_edit_before.take() {
                     self.finish_track_commit(before);
                 }
             }
@@ -1593,8 +1512,10 @@ impl App {
                 "track-dialog-dropc" => {
                     // a tuning that matches no preset, plus one saved preset
                     self.open_track_dialog(self.editor.caret.track);
-                    if let Some(Dialog::Track { props, .. }) = &mut self.dialog {
+                    if let Some(Dialog::Track { index, props, channel, retuning }) = &mut self.dialog {
                         props.strings = [62u8, 57, 53, 48, 43, 36].iter().map(|&value| GuitarString { value }).collect();
+                        let (index, props, channel, retune) = (*index, props.clone(), channel.clone(), retuning.mode);
+                        self.apply_track_props(index, &props, &channel, retune);
                     }
                     let baritone: Vec<GuitarString> = [59u8, 54, 50, 45, 40, 35].iter().map(|&value| GuitarString { value }).collect();
                     crate::tunings::save(&mut self.settings.tuning_presets, "Baritone B", &baritone);
@@ -1931,11 +1852,8 @@ impl eframe::App for App {
             }
         }
 
-        // dialogs. While the tuning question is up, the track window stays
-        // undrawn so its Enter and Escape don't answer both at once.
-        if self.tuning_ask.is_none()
-            && let Some(mut d) = self.dialog.take()
-        {
+        // dialogs
+        if let Some(mut d) = self.dialog.take() {
             let mut close = false;
             let is_track = matches!(d, Dialog::Track { .. });
             if let Some(r) = dialogs::show(&ctx, &mut d, &mut close, &mut self.settings.tuning_presets) {
@@ -1948,7 +1866,6 @@ impl eframe::App for App {
                 self.cancel_track_dialog();
             }
         }
-        self.ask_tuning(&ctx, tk);
         if let Some(then) = self.confirm.take() {
             self.confirm_discard(&ctx, then, tk);
         }
@@ -2054,9 +1971,6 @@ impl App {
     /// Closes the topmost open modal/floating window on Android Back press.
     fn dismiss_top_overlay(&mut self) -> bool {
         if self.confirm.take().is_some() {
-            return true;
-        }
-        if self.tuning_ask.take().is_some() {
             return true;
         }
         if self.dialog.take().is_some() {
