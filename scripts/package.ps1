@@ -34,8 +34,29 @@ $built = Join-Path $root "$target\release\rustguitar.exe"
 $running = Get-Process rustguitar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $built }
 if ($running) { throw "RustGuitar is running from $target\release: close it, then run this again." }
 
-cargo build --release -p rustguitar --target-dir $target
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+# No local paths in a published exe: scanners pull them out of binaries and request them from
+# our servers. Source paths (panic locations, build-script OUT_DIR includes) of this workspace and
+# of downloaded crates are rewritten to neutral prefixes; the standard library is already
+# /rustc/<hash>. The separator of CARGO_ENCODED_RUSTFLAGS (0x1f) keeps paths with spaces whole.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$root=rustguitar", "--remap-path-prefix=$cargoHome=cargo") -join [char]0x1f
+try {
+    cargo build --release -p rustguitar --target-dir $target
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+} finally {
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+}
+
+# Check before anything reaches dist\: any spelling of a local folder, as bytes or UTF-16.
+$bytes = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($built))
+$leaks = foreach ($dir in @($root, $cargoHome, $env:USERPROFILE)) {
+    foreach ($form in @($dir, $dir.Replace('\', '/'))) {
+        foreach ($needle in @($form, [System.Text.Encoding]::GetEncoding(28591).GetString([System.Text.Encoding]::Unicode.GetBytes($form)))) {
+            if ($bytes.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $form; break }
+        }
+    }
+}
+if ($leaks) { throw "$built contains local paths ($(($leaks | Select-Object -Unique) -join ', ')): not packaged." }
 
 New-Item -ItemType Directory -Force "dist\symbols" | Out-Null
 Copy-Item $built $out
