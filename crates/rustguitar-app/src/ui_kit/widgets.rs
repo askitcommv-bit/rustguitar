@@ -180,11 +180,14 @@ pub fn pill(ui: &mut Ui, label: &str, on: bool, on_color: Color32, tip: &str) ->
     r.on_hover_text(tip)
 }
 
-/// Monospace readout in a rounded well (playback time).
-pub fn readout(ui: &mut Ui, text: &str, min_width: f32) -> Response {
+/// Monospace readout in a rounded well (playback time). It is at least as
+/// wide as `widest`, a sample of its longest usual text, so a value gaining a
+/// digit does not shift the toolbar around it.
+pub fn readout(ui: &mut Ui, text: &str, widest: &str) -> Response {
     let t = Tokens::of(ui);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::monospace(13.5), t.text);
-    let size = vec2((galley.size().x + 20.0).max(min_width), 28.0);
+    let font = FontId::monospace(13.5);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.text);
+    let size = vec2(galley.size().x.max(text_width(ui, widest, font)) + 20.0, 28.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -192,6 +195,11 @@ pub fn readout(ui: &mut Ui, text: &str, min_width: f32) -> Response {
         p.galley(rect.center() - galley.size() / 2.0, galley, t.text);
     }
     r
+}
+
+/// Width of `text` laid out on one line in `font`.
+pub fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x
 }
 
 /// Slim sliders (small round handle) for the rest of this `Ui`.

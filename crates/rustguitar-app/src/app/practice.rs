@@ -109,7 +109,7 @@ impl App {
                 )
             };
             ui.add_space(4.0);
-            widgets::readout(ui, &text, 0.0).on_hover_text(tip);
+            widgets::readout(ui, &text, "Loop 99 · 888 BPM · 888%").on_hover_text(tip);
             return;
         }
         if compact {
@@ -121,10 +121,16 @@ impl App {
         let r = ui
             .add(egui::Slider::new(&mut speed, 25.0..=200.0).show_value(false))
             .on_hover_text("Playback speed (applies instantly; double-click for 100%)");
+        #[cfg(feature = "snapshot")]
+        if let Some(s) = &mut self.snapshot {
+            s.mark("speed", r.rect);
+        }
         if r.double_clicked() {
             self.playback.set_manual_speed(1.0);
+            ui.ctx().request_repaint(); // the tempo pill was drawn with the old speed
         } else if r.changed() {
             self.playback.set_manual_speed((speed.round() / 100.0) as f64);
+            ui.ctx().request_repaint();
         }
         let label = RichText::new(format!("{:.0}%", self.playback.player.speed() * 100.0)).color(t.text_muted);
         ui.add_sized(vec2(40.0, 20.0), egui::Label::new(label));

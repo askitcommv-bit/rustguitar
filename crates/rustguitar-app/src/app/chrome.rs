@@ -24,6 +24,13 @@ pub(super) struct ChromeState {
     /// Transport with every control, to decide when to drop some.
     transport_full_w: f32,
     right_w: f32,
+    /// Where the transport was drawn last frame. It is not re-centred while a
+    /// mouse button is held or on the frame it is released (a slider still
+    /// reads the pointer then): a width change anywhere in the transport would
+    /// otherwise shift the speed slider under the pointer that sets it. Items
+    /// left of the slider must keep a steady width as well, which is why the
+    /// readouts reserve room for their widest value.
+    transport_x: Option<f32>,
     /// Tempo popover state: whether edits propagate to the end of the song.
     tempo_to_end: bool,
     /// In-flight BPM while dragging the tempo slider (committed once on release).
@@ -39,6 +46,7 @@ impl Default for ChromeState {
             transport_w: 0.0,
             transport_full_w: 0.0,
             right_w: 0.0,
+            transport_x: None,
             tempo_to_end: true,
             tempo_drag: None,
             tap_times: Vec::new(),
@@ -105,10 +113,18 @@ impl App {
         let w = self.chrome.transport_w.max(1.0);
         let min_x = left.max.x + GAP;
         let max_x = (right.min.x - GAP - w).max(min_x);
-        let x = (full.center().x - w / 2.0).clamp(min_x, max_x);
+        let x = match self.chrome.transport_x {
+            Some(x) if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) => x,
+            _ => (full.center().x - w / 2.0).clamp(min_x, max_x),
+        };
+        self.chrome.transport_x = Some(x);
         let center = Rect::from_min_max(pos2(x, full.min.y), pos2(right.min.x.max(x), full.max.y));
         let used = ui.scope_builder(row(center, Layout::left_to_right(Align::Center)), |ui| self.transport(ui, compact)).response.rect;
         self.chrome.transport_w = used.width();
+        #[cfg(feature = "snapshot")]
+        if let Some(s) = &mut self.snapshot {
+            s.mark("transport", used);
+        }
         if !compact {
             self.chrome.transport_full_w = used.width();
         }
@@ -142,7 +158,7 @@ impl App {
             self.editor.move_measure(&song, 1);
         }
         ui.add_space(8.0);
-        widgets::readout(ui, &format!("{} / {}", clock(self.playback.elapsed()), clock(self.playback.length())), 128.0);
+        widgets::readout(ui, &format!("{} / {}", clock(self.playback.elapsed()), clock(self.playback.length())), "8:88.8 / 8:88.8");
         ui.add_space(6.0);
         self.tempo_button(ui);
         ui.add_space(4.0);
@@ -166,8 +182,12 @@ impl App {
             format!("Tempo: {written_bpm:.0} BPM - click to change")
         };
 
-        let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(13.0), t.text);
-        let size = vec2((galley.size().x + 16.0).max(58.0), 28.0);
+        let font = egui::FontId::proportional(13.0);
+        let galley = ui.painter().layout_no_wrap(label, font.clone(), t.text);
+        // Room for three digits at any tempo: a pill that shrank from "♩ 100" to
+        // "♩ 99" shifted the centred transport, and the speed slider with it.
+        let widest = widgets::text_width(ui, "♩ 888", font);
+        let size = vec2((galley.size().x.max(widest) + 16.0).max(58.0), 28.0);
         let (rect, r) = ui.allocate_exact_size(size, Sense::click());
         let popup_open = egui::Popup::is_id_open(ui.ctx(), r.id.with("tempo_popup"));
         if ui.is_rect_visible(rect) {
@@ -263,6 +283,7 @@ impl App {
                     let mut pct = (self.playback.player.speed() * 100.0) as f32;
                     if ui.add(egui::Slider::new(&mut pct, 25.0..=200.0).step_by(5.0).suffix("%")).changed() {
                         self.playback.player.set_speed(pct as f64 / 100.0);
+                        ui.ctx().request_repaint(); // the tempo pill was drawn with the old speed
                     }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -271,6 +292,7 @@ impl App {
                             let active = ((self.playback.player.speed() * 100.0).round() as u32) == preset;
                             if ui.selectable_label(active, format!("{preset}%")).clicked() {
                                 self.playback.player.set_speed(preset as f64 / 100.0);
+                                ui.ctx().request_repaint();
                             }
                         }
                     });

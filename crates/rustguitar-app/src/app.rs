@@ -1918,9 +1918,14 @@ impl eframe::App for App {
         self.services.on_exit();
     }
 
-    #[cfg(target_os = "android")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        crate::android::insets::apply(ctx, raw_input);
+    #[cfg(any(target_os = "android", feature = "snapshot"))]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
+        crate::android::insets::apply(_ctx, raw_input);
+        #[cfg(feature = "snapshot")]
+        if let Some(s) = &mut self.snapshot {
+            s.inject(raw_input, self.playback.player.speed());
+        }
     }
 
     #[cfg(target_os = "android")]
