@@ -20,6 +20,8 @@ pub enum Icon {
     Notation,
     Tab,
     Tracks,
+    /// The score on one line: two bars in a row, continuing to the right.
+    OneLine,
     Fretboard,
     /// Piano keyboard (the instrument panel's keys view).
     Keys,
@@ -119,6 +121,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for (i, y) in [2.5f32, 6.5, 10.5].iter().enumerate() {
                 rrect(2.0, *y, 14.0 - i as f32 * 3.0, y + 2.6, 1.0);
             }
+        }
+        Icon::OneLine => {
+            rrect(1.0, 4.5, 4.2, 11.5, 1.0);
+            rrect(5.6, 4.5, 8.8, 11.5, 1.0);
+            line(&[(11.0, 4.5), (14.5, 8.0), (11.0, 11.5)]);
         }
         Icon::Fretboard => {
             line(&[(1.5, 4.0), (14.5, 4.0)]);

@@ -348,6 +348,12 @@ impl App {
         self.volume_button(ui);
         self.panels_button(ui);
         widgets::divider(ui);
+        let one_line = "One line: scroll sideways instead of wrapping (View menu: how playback follows)";
+        let _r = widgets::icon_toggle(ui, &mut self.score.horizontal, Icon::OneLine, one_line);
+        #[cfg(feature = "snapshot")]
+        if let Some(s) = &mut self.snapshot {
+            s.mark("one-line", _r.rect);
+        }
         widgets::icon_toggle(ui, &mut self.score.multi_track, Icon::Tracks, "All tracks (multi-track view)");
         widgets::icon_toggle(ui, &mut self.score.show_tab, Icon::Tab, "Tablature");
         widgets::icon_toggle(ui, &mut self.score.show_notation, Icon::Notation, "Standard notation");
@@ -399,6 +405,7 @@ impl App {
             ui.checkbox(&mut self.score.show_lyrics, "Lyrics in score");
             ui.checkbox(&mut self.score.chord_diagrams, "Chord diagrams");
             ui.checkbox(&mut self.score.multi_track, "All tracks (multi-track)");
+            ui.checkbox(&mut self.score.horizontal, "Horizontal scrolling (one line)");
 
             ui.separator();
             ui.horizontal(|ui| {
