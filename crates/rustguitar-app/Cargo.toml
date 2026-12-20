@@ -48,6 +48,10 @@ mimalloc = { version = "0.1", default-features = false }
 # MIDI input. Already linked through tg-player; named here so the app can open a port.
 midir = "0.11"
 
+# Native macOS menu bar (`src/app/macos_menu.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false }
+
 # Android: eframe on NativeActivity, JNI bridge to the Java helpers in `android/java/`.
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "persistence", "android-native-activity"] }

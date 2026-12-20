@@ -3,6 +3,7 @@
 //! addresses here; the services themselves live in the `rg-services` crate.
 
 use crate::build_info;
+use rg_services::release::AssetKind;
 use rg_services::support::SupportConfig;
 use rg_services::updater::UpdaterConfig;
 use rg_services::version::Version;
@@ -17,12 +18,21 @@ pub const APP_ID: &str = "fun.askit.RustGuitar";
 pub const GITHUB_REPO: &str = "askitcommv-bit/rustguitar";
 /// Overrides [`GITHUB_REPO`] (e.g. to test the updater against a fork).
 pub const REPO_ENV_VAR: &str = "RUSTGUITAR_UPDATE_REPO";
-/// Release executables are `RustGuitar-v<version>.exe`, as `scripts/package.ps1` names them.
+/// Release files are `RustGuitar-v<version>.exe` (Windows) or `RustGuitar-v<version>-macOS.zip` (macOS).
 pub const EXE_PREFIX: &str = "RustGuitar-v";
-/// Windows builds download and install updates themselves. Elsewhere RustGuitar is built from
-/// source, so the updater only says that a new version is out and how to rebuild.
-pub const SELF_UPDATE: bool = cfg!(windows);
+/// Windows builds and packaged macOS `.app` bundles download and install updates themselves.
+/// Source builds (Linux, or `cargo run` on macOS) only say that a new version is out.
+pub fn can_self_update() -> bool {
+    if cfg!(windows) {
+        true
+    } else if cfg!(target_os = "macos") {
+        std::env::current_exe().ok().and_then(|p| rg_services::install::macos_app_bundle(&p)).is_some()
+    } else {
+        false
+    }
+}
 /// How a source build on Linux (or another Unix system) updates, shown by the updater.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const REBUILD_COMMAND: &str = "git pull && ./scripts/build-linux.sh --install";
 
 /// The askit.fun support page (opened in the browser; the app never takes payment).
@@ -59,13 +69,15 @@ pub fn user_agent() -> String {
 }
 
 pub fn updater_config() -> UpdaterConfig {
+    let self_update = can_self_update();
     UpdaterConfig {
         product_name: build_info::NAME.into(),
         current_version: Version::parse(build_info::VERSION).unwrap_or_default(),
         default_repo: GITHUB_REPO.into(),
         repo_env_var: REPO_ENV_VAR.into(),
         exe_prefix: EXE_PREFIX.into(),
-        self_update: SELF_UPDATE,
+        asset_kind: if self_update { AssetKind::current() } else { AssetKind::None },
+        self_update,
         user_agent: user_agent(),
         cache_path: Some(data_dir().join("update_check.json")),
     }

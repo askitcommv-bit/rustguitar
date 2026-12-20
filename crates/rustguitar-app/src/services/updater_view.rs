@@ -202,19 +202,37 @@ pub fn show(ctx: &egui::Context, updater: &Updater) -> Option<Action> {
     action
 }
 
-/// How a build from source updates: get the new source and build again, with the command
-/// ready to copy.
+/// How a build that cannot self-update updates: on macOS (outside a `.app` bundle) point to the
+/// GitHub download; elsewhere (Linux source builds) show the rebuild command ready to copy.
 fn rebuild_hint(ui: &mut egui::Ui, t: Tokens) {
-    ui.label(
-        RichText::new("This copy was built from source. To update, get the new source and build it again:").size(11.5).color(t.text_muted),
-    );
-    ui.horizontal(|ui| {
-        let cmd = crate::product::REBUILD_COMMAND;
-        egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(cmd).monospace().size(11.5).color(t.text)).selectable(true));
+    #[cfg(target_os = "macos")]
+    {
+        ui.label(
+            RichText::new(
+                "Download the latest macOS release from GitHub and drag RustGuitar.app into Applications to enable in-app updates.",
+            )
+            .size(11.5)
+            .color(t.text_muted),
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ui.label(
+            RichText::new("This copy was built from source. To update, get the new source and build it again:")
+                .size(11.5)
+                .color(t.text_muted),
+        );
+        ui.horizontal(|ui| {
+            let cmd = crate::product::REBUILD_COMMAND;
+            egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 3)).show(
+                ui,
+                |ui| {
+                    ui.add(egui::Label::new(RichText::new(cmd).monospace().size(11.5).color(t.text)).selectable(true));
+                },
+            );
+            if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
+                ui.ctx().copy_text(cmd.to_string());
+            }
         });
-        if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
-            ui.ctx().copy_text(cmd.to_string());
-        }
-    });
+    }
 }

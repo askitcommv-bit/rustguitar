@@ -81,11 +81,11 @@ impl App {
         let t = Tokens::of(ui);
         let mut looping = self.playback.loop_region.is_some();
         let tip = if self.editor.span(&self.doc.song).is_some() {
-            "Loop the selection (Ctrl+L)"
+            super::menu_model::shortcut_label("Loop the selection (Ctrl+L)")
         } else {
-            "Loop this measure (Ctrl+L). Select beats or measures to loop them."
+            super::menu_model::shortcut_label("Loop this measure (Ctrl+L). Select beats or measures to loop them.")
         };
-        if widgets::icon_toggle(ui, &mut looping, Icon::Loop, tip).changed() {
+        if widgets::icon_toggle(ui, &mut looping, Icon::Loop, &tip).changed() {
             self.playback.loop_region = looping.then(|| self.selection_loop_region());
         }
         if let Some(region) = self.playback.loop_region {

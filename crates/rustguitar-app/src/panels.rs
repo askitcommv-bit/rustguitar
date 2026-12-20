@@ -4,7 +4,7 @@
 use crate::editor::{Editor, Toggle};
 use crate::fonts;
 use crate::ui_kit::{Icon, Tokens, widgets};
-use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use tg_model::drums;
 use tg_model::*;
 
@@ -112,7 +112,16 @@ pub fn palette(ui: &mut Ui, song: &Song, editor: &Editor, out: &mut Vec<PanelAct
     widgets::section(ui, "Voice");
     ui.horizontal(|ui| {
         for v in 0..2 {
-            if widgets::chip(ui, &format!("Voice {}", v + 1), None, c.voice == v, true, "Edit voice (Ctrl+1 / Ctrl+2)").clicked() {
+            if widgets::chip(
+                ui,
+                &format!("Voice {}", v + 1),
+                None,
+                c.voice == v,
+                true,
+                &crate::app::shortcut_label("Edit voice (Ctrl+1 / Ctrl+2)"),
+            )
+            .clicked()
+            {
                 out.push(PanelAction::Voice(v));
             }
         }
@@ -174,49 +183,112 @@ mod col {
 }
 const ROW_H: f32 = 30.0;
 const CELL: f32 = 10.0;
+const HEADER_H: f32 = 18.0;
+const ROW_GAP: f32 = 2.0;
+const LEFT_CORNERS: CornerRadius = CornerRadius { nw: 6, ne: 0, sw: 6, se: 0 };
+const RIGHT_CORNERS: CornerRadius = CornerRadius { nw: 0, ne: 6, sw: 0, se: 6 };
 
-/// Track list: name, instrument, mute/solo, volume, pan and an overview of
-/// which measures have notes. Returns the hovered overview cell as
-/// (track, measure, its screen rect), for the measure preview.
+/// Track list: name, instrument, mute/solo, volume, pan (frozen horizontally)
+/// and an overview of which measures have notes (scrolls horizontally).
+/// Returns the hovered overview cell as (track, measure, its screen rect), for
+/// the measure preview.
 pub fn tracks(ui: &mut Ui, song: &Song, view: &TrackListView, out: &mut Vec<PanelAction>) -> Option<(usize, usize, Rect)> {
     let TrackListView { selected, caret_measure, playing_measure, hidden, audio } = view;
     let (selected, caret_measure, playing_measure) = (*selected, *caret_measure, *playing_measure);
     let t = Tokens::of(ui);
     let n = song.headers.len();
-    let mut hovered = None;
-    egui::ScrollArea::both().id_salt("tracks").auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let width = ui.available_width().max(col::MEASURES + n as f32 * CELL + 8.0);
-        // header
-        let (hr, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
-        let head = |x: f32, s: &str| {
-            ui.painter().text(pos2(hr.min.x + x, hr.center().y), Align2::LEFT_CENTER, s, FontId::proportional(10.5), t.text_muted)
-        };
-        head(col::NAME, "TRACK");
-        head(col::INSTRUMENT, "INSTRUMENT");
-        head(col::VOLUME, "VOLUME");
-        head(col::PAN, "PAN");
-        head(col::MEASURES, "MEASURES");
+    let total_w = ui.available_width().max(0.0);
+    let left_w = col::MEASURES.min(total_w);
+    let right_w = (total_w - left_w).max(0.0);
+    let has_right = right_w > 0.0;
+    ui.spacing_mut().item_spacing.y = ROW_GAP;
 
-        for (ti, track) in song.tracks.iter().enumerate() {
-            let row = Row { selected: ti == selected, hidden: hidden.contains(&ti), width, caret_measure, playing_measure };
-            hovered = hovered.or(track_row(ui, song, ti, track, row, out));
-        }
-        for (ai, a) in audio.tracks.iter().enumerate() {
-            audio_row(ui, song, ai, a, audio, width, out);
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            if widgets::icon_button(ui, Icon::Plus, "Add a track").clicked() {
-                out.push(PanelAction::AddTrack);
+    // Pinned header row: stays put while scrolling vertically or horizontally.
+    let (hr, _) = ui.allocate_exact_size(vec2(total_w, HEADER_H), Sense::hover());
+    let head = |p: &egui::Painter, x: f32, s: &str| {
+        p.text(pos2(x, hr.center().y), Align2::LEFT_CENTER, s, FontId::proportional(10.5), t.text_muted);
+    };
+    let left_header_clip = Rect::from_min_max(hr.min, pos2(hr.min.x + left_w, hr.max.y)).intersect(ui.clip_rect());
+    let left_hp = ui.painter().with_clip_rect(left_header_clip);
+    head(&left_hp, hr.min.x + col::NAME, "TRACK");
+    head(&left_hp, hr.min.x + col::INSTRUMENT, "INSTRUMENT");
+    head(&left_hp, hr.min.x + col::VOLUME, "VOLUME");
+    head(&left_hp, hr.min.x + col::PAN, "PAN");
+    if has_right {
+        let right_header_clip = Rect::from_min_max(pos2(hr.min.x + left_w, hr.min.y), hr.max).intersect(ui.clip_rect());
+        let right_hp = ui.painter().with_clip_rect(right_header_clip);
+        head(&right_hp, hr.min.x + left_w, "MEASURES");
+    }
+
+    let mut hovered = None;
+    egui::ScrollArea::vertical().id_salt("tracks").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
+        let v_clip = ui.clip_rect();
+        let row_clip = Rect::from_x_y_ranges(hr.x_range(), v_clip.y_range()).intersect(v_clip);
+        ui.spacing_mut().item_spacing = vec2(0.0, ROW_GAP);
+        ui.horizontal_top(|ui| {
+            // Left pane: frozen horizontally, scrolls vertically with the outer ScrollArea.
+            let left_resp = ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, ROW_GAP);
+                let left_x = ui.cursor().min.x;
+                let h_clip = Rect::from_x_y_ranges(left_x..=left_x + left_w, f32::NEG_INFINITY..=f32::INFINITY);
+                ui.set_clip_rect(ui.clip_rect().intersect(h_clip));
+                for (ti, track) in song.tracks.iter().enumerate() {
+                    let row = Row { selected: ti == selected, hidden: hidden.contains(&ti), caret_measure, playing_measure };
+                    track_left_row(ui, song, ti, track, row, left_w, has_right, row_clip, out);
+                }
+                for (ai, a) in audio.tracks.iter().enumerate() {
+                    audio_left_row(ui, ai, a, audio, left_w, has_right, row_clip, out);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if widgets::icon_button(ui, Icon::Plus, "Add a track").clicked() {
+                        out.push(PanelAction::AddTrack);
+                    }
+                    ui.label(RichText::new("Add track").color(t.text_muted));
+                    ui.add_space(12.0);
+                    if widgets::icon_button(ui, Icon::Plus, "Import an audio file (backing track or recording) to play along").clicked() {
+                        out.push(PanelAction::AddAudioTrack);
+                    }
+                    ui.label(RichText::new("Audio track").color(t.text_muted));
+                });
+            });
+            let left_h = left_resp.response.rect.height();
+
+            // Right pane: MEASURES overview, scrolls horizontally independently.
+            if has_right {
+                let measures_w = if n == 0 { right_w } else { right_w.max(n as f32 * CELL + 8.0) };
+                let has_v_overflow = left_h > v_clip.height().ceil();
+                let has_h_overflow = measures_w > right_w;
+                let measures_viewport =
+                    Rect::from_min_max(pos2(hr.min.x + left_w, v_clip.min.y), pos2(hr.max.x, v_clip.max.y)).intersect(v_clip);
+                if !has_v_overflow && has_h_overflow && ui.ctx().rect_contains_pointer(ui.layer_id(), measures_viewport) {
+                    ui.input_mut(|i| {
+                        if i.smooth_scroll_delta.x == 0.0 && i.smooth_scroll_delta.y != 0.0 {
+                            i.smooth_scroll_delta = vec2(i.smooth_scroll_delta.y, 0.0);
+                        }
+                    });
+                }
+                let right_h = left_h.max(v_clip.height());
+                ui.allocate_ui_with_layout(vec2(right_w, right_h), Layout::top_down(Align::Min), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("tracks_measures")
+                        .min_scrolled_width(0.0)
+                        .max_width(right_w)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = ROW_GAP;
+                            for (ti, track) in song.tracks.iter().enumerate() {
+                                let row = Row { selected: ti == selected, hidden: hidden.contains(&ti), caret_measure, playing_measure };
+                                hovered = hovered.or(track_measures_row(ui, song, ti, track, row, measures_w, row_clip, out));
+                            }
+                            for (ai, a) in audio.tracks.iter().enumerate() {
+                                audio_measures_row(ui, song, ai, a, audio, measures_w, row_clip, out);
+                            }
+                            ui.set_min_height(left_h);
+                        });
+                });
             }
-            ui.label(RichText::new("Add track").color(t.text_muted));
-            ui.add_space(12.0);
-            if widgets::icon_button(ui, Icon::Plus, "Import an audio file (backing track or recording) to play along").clicked() {
-                out.push(PanelAction::AddAudioTrack);
-            }
-            ui.label(RichText::new("Audio track").color(t.text_muted));
         });
     });
     hovered
@@ -260,26 +332,14 @@ pub struct AudioRows {
     pub reveal_last: bool,
 }
 
-/// One audio track row: name, mute/solo, volume, and its waveform laid
-/// under the measures it plays with.
-fn audio_row(ui: &mut Ui, song: &Song, ai: usize, a: &AudioRow, rows: &AudioRows, width: f32, out: &mut Vec<PanelAction>) {
-    let t = Tokens::of(ui);
-    let color = Color32::from_rgb(0x8A, 0x8F, 0x98);
-    let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    if rows.reveal_last && ai + 1 == rows.tracks.len() {
-        ui.scroll_to_rect(row, None);
-    }
-    if !ui.is_rect_visible(row) {
-        return;
-    }
-    let p = ui.painter().clone();
-    if resp.hovered() {
-        p.rect_filled(row, 6.0, t.control.gamma_multiply(0.5));
-    }
-    p.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 7.0), vec2(3.0, ROW_H - 14.0)), 1.5, color);
-    if resp.double_clicked() {
-        out.push(PanelAction::AudioEdit(ai));
-    }
+/// True when the pointer is over any visible part of a split row.
+fn row_is_hovered(ui: &Ui, row_clip: Rect, row: Rect) -> bool {
+    let full = Rect::from_x_y_ranges(row_clip.x_range(), row.y_range()).intersect(row_clip);
+    full.is_positive() && ui.ctx().rect_contains_pointer(ui.layer_id(), full)
+}
+
+/// Right-click menu of an audio track row.
+fn audio_menu(resp: &egui::Response, ai: usize, a: &AudioRow, out: &mut Vec<PanelAction>) {
     resp.context_menu(|ui| {
         ui.set_min_width(170.0);
         if ui.button("Line up / volume…").clicked() {
@@ -300,45 +360,117 @@ fn audio_row(ui: &mut Ui, song: &Song, ai: usize, a: &AudioRow, rows: &AudioRows
             ui.close();
         }
     });
+}
+
+/// Left half of an audio track row: name, status/kind, mute/solo, volume.
+#[allow(clippy::too_many_arguments)]
+fn audio_left_row(
+    ui: &mut Ui,
+    ai: usize,
+    a: &AudioRow,
+    rows: &AudioRows,
+    width: f32,
+    has_right: bool,
+    v_clip: Rect,
+    out: &mut Vec<PanelAction>,
+) {
+    let t = Tokens::of(ui);
+    let color = Color32::from_rgb(0x8A, 0x8F, 0x98);
+    let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    if rows.reveal_last && ai + 1 == rows.tracks.len() {
+        ui.scroll_to_rect(row, None);
+    }
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    let p = ui.painter().clone();
+    let corners = if has_right { LEFT_CORNERS } else { CornerRadius::same(6) };
+    if row_is_hovered(ui, v_clip, row) {
+        p.rect_filled(row, corners, t.control.gamma_multiply(0.5));
+    }
+    p.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 7.0), vec2(3.0, ROW_H - 14.0)), 1.5, color);
+    if resp.double_clicked() {
+        out.push(PanelAction::AudioEdit(ai));
+    }
+    audio_menu(&resp, ai, a, out);
     let x = |dx: f32| row.min.x + dx;
     let cy = row.center().y;
-    let name_rect = Rect::from_min_max(pos2(x(col::NAME), row.min.y), pos2(x(col::INSTRUMENT - 10.0), row.max.y));
-    p.with_clip_rect(name_rect).text(
-        pos2(name_rect.min.x, cy),
-        Align2::LEFT_CENTER,
-        &a.name,
-        FontId::proportional(13.5),
-        t.text.gamma_multiply(0.85),
-    );
-    let inst_rect = Rect::from_min_max(pos2(x(col::INSTRUMENT), row.min.y), pos2(x(col::MUTE - 10.0), row.max.y));
-    let kind = a.status.clone().unwrap_or_else(|| "Audio".into());
-    let kind_color = if a.status.as_deref().is_some_and(|s| !s.starts_with("Loading")) { t.danger } else { t.text_muted };
-    p.with_clip_rect(inst_rect).text(pos2(inst_rect.min.x, cy), Align2::LEFT_CENTER, kind, FontId::proportional(12.0), kind_color);
-    let cell = |dx0: f32, dx1: f32| {
-        UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(x(dx0), row.min.y), pos2(x(dx1), row.max.y)))
-            .layout(Layout::left_to_right(Align::Center))
+    let clip_span = |dx0: f32, dx1: f32| {
+        let x0 = x(dx0);
+        let x1 = x(dx1).min(row.max.x);
+        (x0 < x1).then(|| Rect::from_min_max(pos2(x0, row.min.y), pos2(x1, row.max.y)))
     };
-    ui.scope_builder(cell(col::MUTE, col::VOLUME - 8.0), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if widgets::pill(ui, "M", a.mute, Color32::from_rgb(0xD9, 0x9A, 0x22), "Mute").clicked() {
-            out.push(PanelAction::AudioMute(ai, !a.mute));
-        }
-        if widgets::pill(ui, "S", a.solo, t.accent, "Solo").clicked() {
-            out.push(PanelAction::AudioSolo(ai, !a.solo));
-        }
-    });
-    ui.scope_builder(cell(col::VOLUME, col::PAN - 10.0), |ui| {
-        widgets::compact_slider_style(ui, col::PAN - col::VOLUME - 14.0);
-        let mut v = a.volume;
-        if ui.add(egui::Slider::new(&mut v, 0.0..=1.5).show_value(false)).on_hover_text(format!("Volume {:.0}%", v * 100.0)).changed() {
-            out.push(PanelAction::AudioVolume(ai, v));
-        }
-    });
+    if let Some(name_rect) = clip_span(col::NAME, col::INSTRUMENT - 10.0) {
+        p.with_clip_rect(name_rect).text(
+            pos2(name_rect.min.x, cy),
+            Align2::LEFT_CENTER,
+            &a.name,
+            FontId::proportional(13.5),
+            t.text.gamma_multiply(0.85),
+        );
+    }
+    if let Some(inst_rect) = clip_span(col::INSTRUMENT, col::MUTE - 10.0) {
+        let kind = a.status.clone().unwrap_or_else(|| "Audio".into());
+        let kind_color = if a.status.as_deref().is_some_and(|s| !s.starts_with("Loading")) { t.danger } else { t.text_muted };
+        p.with_clip_rect(inst_rect).text(pos2(inst_rect.min.x, cy), Align2::LEFT_CENTER, kind, FontId::proportional(12.0), kind_color);
+    }
+    let cell = |dx0: f32, dx1: f32| clip_span(dx0, dx1).map(|r| UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
+    if let Some(builder) = cell(col::MUTE, col::VOLUME - 8.0) {
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if widgets::pill(ui, "M", a.mute, Color32::from_rgb(0xD9, 0x9A, 0x22), "Mute").clicked() {
+                out.push(PanelAction::AudioMute(ai, !a.mute));
+            }
+            if widgets::pill(ui, "S", a.solo, t.accent, "Solo").clicked() {
+                out.push(PanelAction::AudioSolo(ai, !a.solo));
+            }
+        });
+    }
+    if let Some(builder) = cell(col::VOLUME, col::PAN - 10.0) {
+        ui.scope_builder(builder, |ui| {
+            widgets::compact_slider_style(ui, col::PAN - col::VOLUME - 14.0);
+            let mut v = a.volume;
+            if ui.add(egui::Slider::new(&mut v, 0.0..=1.5).show_value(false)).on_hover_text(format!("Volume {:.0}%", v * 100.0)).changed() {
+                out.push(PanelAction::AudioVolume(ai, v));
+            }
+        });
+    }
+}
+
+/// Right half of an audio track row: waveform laid under the measure grid.
+#[allow(clippy::too_many_arguments)]
+fn audio_measures_row(
+    ui: &mut Ui,
+    song: &Song,
+    ai: usize,
+    a: &AudioRow,
+    rows: &AudioRows,
+    width: f32,
+    v_clip: Rect,
+    out: &mut Vec<PanelAction>,
+) {
+    let t = Tokens::of(ui);
+    let color = Color32::from_rgb(0x8A, 0x8F, 0x98);
+    let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    let p = ui.painter().clone();
+    if row_is_hovered(ui, v_clip, row) {
+        p.rect_filled(row, RIGHT_CORNERS, t.control.gamma_multiply(0.5));
+    }
+    if resp.double_clicked() {
+        out.push(PanelAction::AudioEdit(ai));
+    }
+    audio_menu(&resp, ai, a, out);
     // the waveform under the measure grid: each cell shows the audio heard with that measure
     let Some((peaks, rate)) = &a.peaks else { return };
     let n = song.headers.len().min(rows.measure_times.len());
-    let ov = Rect::from_min_size(pos2(x(col::MEASURES), cy - 9.0), vec2(n as f32 * CELL, 18.0));
+    if n == 0 {
+        return;
+    }
+    let cy = row.center().y;
+    let ov = Rect::from_min_size(pos2(row.min.x, cy - 9.0), vec2(n as f32 * CELL, 18.0));
     let clip = p.clip_rect();
     let first = (((clip.min.x - ov.min.x) / CELL).floor().max(0.0)) as usize;
     let last = (((clip.max.x - ov.min.x) / CELL).ceil().max(0.0) as usize).min(n);
@@ -373,32 +505,36 @@ struct Row {
     selected: bool,
     /// Left out of the all-tracks view.
     hidden: bool,
-    width: f32,
     caret_measure: usize,
     playing_measure: Option<usize>,
 }
 
-/// One row of the track list; returns the hovered overview cell, if any.
-fn track_row(
+/// Left half of a track row: name, instrument, mute/solo, volume, pan.
+#[allow(clippy::too_many_arguments)]
+fn track_left_row(
     ui: &mut Ui,
     song: &Song,
     ti: usize,
     track: &Track,
     row_info: Row,
+    width: f32,
+    has_right: bool,
+    v_clip: Rect,
     out: &mut Vec<PanelAction>,
-) -> Option<(usize, usize, Rect)> {
-    let Row { selected, hidden, width, caret_measure, playing_measure } = row_info;
+) {
+    let Row { selected, hidden, .. } = row_info;
     let t = Tokens::of(ui);
     let color = Color32::from_rgb(track.color.r, track.color.g, track.color.b);
     let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
     if !ui.is_rect_visible(row) {
-        return None;
+        return;
     }
     let p = ui.painter().clone();
+    let corners = if has_right { LEFT_CORNERS } else { CornerRadius::same(6) };
     if selected {
-        p.rect_filled(row, 6.0, t.control);
-    } else if resp.hovered() {
-        p.rect_filled(row, 6.0, t.control.gamma_multiply(0.5));
+        p.rect_filled(row, corners, t.control);
+    } else if row_is_hovered(ui, v_clip, row) {
+        p.rect_filled(row, corners, t.control.gamma_multiply(0.5));
     }
     p.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 7.0), vec2(3.0, ROW_H - 14.0)), 1.5, color);
     if resp.clicked() {
@@ -410,77 +546,134 @@ fn track_row(
     track_menu(&resp, song, track, ti, hidden, out);
     let x = |dx: f32| row.min.x + dx;
     let cy = row.center().y;
-    let name_rect = Rect::from_min_max(pos2(x(col::NAME), row.min.y), pos2(x(col::INSTRUMENT - 10.0), row.max.y));
-    let name_color = if hidden {
-        t.text_muted.gamma_multiply(0.7)
-    } else if selected {
-        t.text
-    } else {
-        t.text.gamma_multiply(0.85)
+    let clip_span = |dx0: f32, dx1: f32| {
+        let x0 = x(dx0);
+        let x1 = x(dx1).min(row.max.x);
+        (x0 < x1).then(|| Rect::from_min_max(pos2(x0, row.min.y), pos2(x1, row.max.y)))
     };
-    let name = p.with_clip_rect(name_rect).text(
-        pos2(name_rect.min.x, cy),
-        Align2::LEFT_CENTER,
-        &track.name,
-        FontId::proportional(13.5),
-        name_color,
-    );
-    if hidden {
-        p.with_clip_rect(name_rect).text(
-            pos2(name.max.x + 6.0, cy),
+    if let Some(name_rect) = clip_span(col::NAME, col::INSTRUMENT - 10.0) {
+        let name_color = if hidden {
+            t.text_muted.gamma_multiply(0.7)
+        } else if selected {
+            t.text
+        } else {
+            t.text.gamma_multiply(0.85)
+        };
+        let name = p.with_clip_rect(name_rect).text(
+            pos2(name_rect.min.x, cy),
             Align2::LEFT_CENTER,
-            "hidden",
-            FontId::proportional(10.0),
+            &track.name,
+            FontId::proportional(13.5),
+            name_color,
+        );
+        if hidden {
+            p.with_clip_rect(name_rect).text(
+                pos2(name.max.x + 6.0, cy),
+                Align2::LEFT_CENTER,
+                "hidden",
+                FontId::proportional(10.0),
+                t.text_muted,
+            );
+        }
+    }
+    let ch = song.channel(track.channel_id);
+    if let Some(inst_rect) = clip_span(col::INSTRUMENT, col::MUTE - 10.0) {
+        let instrument = match ch {
+            Some(c) if c.is_percussion() => "Drum kit",
+            Some(c) => tg_model::gm::instrument_name(c.program),
+            None => "",
+        };
+        p.with_clip_rect(inst_rect).text(
+            pos2(inst_rect.min.x, cy),
+            Align2::LEFT_CENTER,
+            instrument,
+            FontId::proportional(12.0),
             t.text_muted,
         );
     }
-    let ch = song.channel(track.channel_id);
-    let instrument = match ch {
-        Some(c) if c.is_percussion() => "Drum kit",
-        Some(c) => tg_model::gm::instrument_name(c.program),
-        None => "",
-    };
-    let inst_rect = Rect::from_min_max(pos2(x(col::INSTRUMENT), row.min.y), pos2(x(col::MUTE - 10.0), row.max.y));
-    p.with_clip_rect(inst_rect).text(pos2(inst_rect.min.x, cy), Align2::LEFT_CENTER, instrument, FontId::proportional(12.0), t.text_muted);
 
-    let cell = |dx0: f32, dx1: f32| {
-        UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(x(dx0), row.min.y), pos2(x(dx1), row.max.y)))
-            .layout(Layout::left_to_right(Align::Center))
-    };
-    ui.scope_builder(cell(col::MUTE, col::VOLUME - 8.0), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if widgets::pill(ui, "M", track.mute, Color32::from_rgb(0xD9, 0x9A, 0x22), "Mute").clicked() {
-            out.push(PanelAction::TrackMute(ti, !track.mute));
-        }
-        if widgets::pill(ui, "S", track.solo, t.accent, "Solo").clicked() {
-            out.push(PanelAction::TrackSolo(ti, !track.solo));
-        }
-    });
-    if let Some(ch) = ch {
-        ui.scope_builder(cell(col::VOLUME, col::PAN - 10.0), |ui| {
-            widgets::compact_slider_style(ui, col::PAN - col::VOLUME - 14.0);
-            let mut vol = ch.volume as f32;
-            if ui.add(egui::Slider::new(&mut vol, 0.0..=127.0).show_value(false)).on_hover_text(format!("Volume {}", ch.volume)).changed() {
-                out.push(PanelAction::ChannelVolume(ch.id, vol as u8));
+    let cell = |dx0: f32, dx1: f32| clip_span(dx0, dx1).map(|r| UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
+    if let Some(builder) = cell(col::MUTE, col::VOLUME - 8.0) {
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if widgets::pill(ui, "M", track.mute, Color32::from_rgb(0xD9, 0x9A, 0x22), "Mute").clicked() {
+                out.push(PanelAction::TrackMute(ti, !track.mute));
             }
-        });
-        ui.scope_builder(cell(col::PAN, col::MEASURES - 12.0), |ui| {
-            widgets::compact_slider_style(ui, col::MEASURES - col::PAN - 18.0);
-            let mut pan = ch.balance as f32;
-            let r = ui.add(egui::Slider::new(&mut pan, 0.0..=127.0).show_value(false).trailing_fill(false));
-            let r = r.on_hover_text("Pan (double-click to centre)");
-            if r.double_clicked() {
-                out.push(PanelAction::ChannelBalance(ch.id, 64));
-            } else if r.changed() {
-                out.push(PanelAction::ChannelBalance(ch.id, pan as u8));
+            if widgets::pill(ui, "S", track.solo, t.accent, "Solo").clicked() {
+                out.push(PanelAction::TrackSolo(ti, !track.solo));
             }
         });
     }
+    if let Some(ch) = ch {
+        if let Some(builder) = cell(col::VOLUME, col::PAN - 10.0) {
+            ui.scope_builder(builder, |ui| {
+                widgets::compact_slider_style(ui, col::PAN - col::VOLUME - 14.0);
+                let mut vol = ch.volume as f32;
+                if ui
+                    .add(egui::Slider::new(&mut vol, 0.0..=127.0).show_value(false))
+                    .on_hover_text(format!("Volume {}", ch.volume))
+                    .changed()
+                {
+                    out.push(PanelAction::ChannelVolume(ch.id, vol as u8));
+                }
+            });
+        }
+        if let Some(builder) = cell(col::PAN, col::MEASURES - 12.0) {
+            ui.scope_builder(builder, |ui| {
+                widgets::compact_slider_style(ui, col::MEASURES - col::PAN - 18.0);
+                let mut pan = ch.balance as f32;
+                let r = ui.add(egui::Slider::new(&mut pan, 0.0..=127.0).show_value(false).trailing_fill(false));
+                let r = r.on_hover_text("Pan (double-click to centre)");
+                if r.double_clicked() {
+                    out.push(PanelAction::ChannelBalance(ch.id, 64));
+                } else if r.changed() {
+                    out.push(PanelAction::ChannelBalance(ch.id, pan as u8));
+                }
+            });
+        }
+    }
+}
+
+/// Right half of a track row: measure overview cells. Returns the hovered cell, if any.
+#[allow(clippy::too_many_arguments)]
+fn track_measures_row(
+    ui: &mut Ui,
+    song: &Song,
+    ti: usize,
+    track: &Track,
+    row_info: Row,
+    width: f32,
+    v_clip: Rect,
+    out: &mut Vec<PanelAction>,
+) -> Option<(usize, usize, Rect)> {
+    let Row { selected, hidden, caret_measure, playing_measure } = row_info;
+    let t = Tokens::of(ui);
+    let color = Color32::from_rgb(track.color.r, track.color.g, track.color.b);
+    let (row, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    if !ui.is_rect_visible(row) {
+        return None;
+    }
+    let p = ui.painter().clone();
+    if selected {
+        p.rect_filled(row, RIGHT_CORNERS, t.control);
+    } else if row_is_hovered(ui, v_clip, row) {
+        p.rect_filled(row, RIGHT_CORNERS, t.control.gamma_multiply(0.5));
+    }
+    if resp.clicked() {
+        out.push(PanelAction::SelectTrack(ti));
+    }
+    if resp.double_clicked() {
+        out.push(PanelAction::TrackProperties(ti));
+    }
+    track_menu(&resp, song, track, ti, hidden, out);
 
     // measure overview: filled cells have notes; only visible cells are painted
     let n = song.headers.len();
-    let ov = Rect::from_min_size(pos2(x(col::MEASURES), cy - 7.0), vec2(n as f32 * CELL, 14.0));
+    if n == 0 {
+        return None;
+    }
+    let cy = row.center().y;
+    let ov = Rect::from_min_size(pos2(row.min.x, cy - 7.0), vec2(n as f32 * CELL, 14.0));
     let ov_resp = ui.interact(ov, ui.scope_id().with(("overview", ti)), Sense::click());
     let clip = p.clip_rect();
     let first = (((clip.min.x - ov.min.x) / CELL).floor().max(0.0)) as usize;
@@ -963,5 +1156,333 @@ pub fn drum_pads(ui: &mut Ui, present: &[u8], lit: &[u8], armed: Option<u8>, map
             });
             out.push(PanelAction::AuditionDrum(key));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, RawInput, TouchPhase};
+
+    const MARGIN_X: i8 = 12;
+    const MARGIN_Y: i8 = 8;
+
+    fn make_song(num_tracks: usize, num_measures: usize) -> Song {
+        let mut song = Song::new_default();
+        for ti in 1..num_tracks {
+            let ch = (ti + 1) as u16;
+            song.channels.push(Channel::new(ch, 25));
+            let mut track = Track::new(format!("Track {}", ti + 1), ch, &tg_model::tuning::GUITAR_STANDARD);
+            track.measures.push(song.tracks[0].measures[0].clone());
+            song.tracks.push(track);
+        }
+        while song.headers.len() < num_measures {
+            song.push_measure();
+        }
+        song
+    }
+
+    fn default_view() -> TrackListView {
+        TrackListView { selected: 0, caret_measure: 0, playing_measure: None, hidden: Vec::new(), audio: AudioRows::default() }
+    }
+
+    fn wheel(delta: egui::Vec2) -> Event {
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta,
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ]
+    }
+
+    fn row_x(dx: f32) -> f32 {
+        MARGIN_X as f32 + dx
+    }
+
+    fn row_center_y(row_index: usize) -> f32 {
+        MARGIN_Y as f32 + HEADER_H + ROW_GAP + row_index as f32 * (ROW_H + ROW_GAP) + ROW_H * 0.5
+    }
+
+    struct FrameOut {
+        hovered: Option<(usize, usize, Rect)>,
+        actions: Vec<PanelAction>,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    fn run_frame(ctx: &egui::Context, time: f64, size: egui::Vec2, events: Vec<Event>, song: &Song, view: &TrackListView) -> FrameOut {
+        let input =
+            RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(time), events, ..Default::default() };
+        let mut hovered = None;
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            // Match app.rs:1649 inner margin so margin/clip-rect mismatches are caught.
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(MARGIN_X, MARGIN_Y)).show(ui, |ui| {
+                hovered = tracks(ui, song, view, &mut actions);
+            });
+        });
+        output.textures_delta.clear();
+        FrameOut { hovered, actions, shapes: output.shapes }
+    }
+
+    fn has_hover_fill(shapes: &[egui::epaint::ClippedShape], x: f32, y: f32) -> bool {
+        let t = Tokens::for_dark(true);
+        let target = t.control.gamma_multiply(0.5);
+        let pt = pos2(x, y);
+        shapes.iter().any(|cs| {
+            cs.clip_rect.contains(pt)
+                && match &cs.shape {
+                    egui::Shape::Rect(r) => r.fill == target && r.rect.contains(pt),
+                    _ => false,
+                }
+        })
+    }
+
+    fn settle(ctx: &egui::Context, time: &mut f64, size: egui::Vec2, song: &Song, view: &TrackListView) {
+        for _ in 0..8 {
+            *time += 0.016;
+            run_frame(ctx, *time, size, Vec::new(), song, view);
+        }
+    }
+
+    #[test]
+    fn horizontal_scroll_only_moves_measures() {
+        let ctx = egui::Context::default();
+        let song = make_song(3, 200);
+        let view = default_view();
+        let size = vec2(900.0, 180.0);
+        let mut time = 0.0;
+        let measure_probe = pos2(row_x(col::MEASURES + 25.0), row_center_y(0));
+
+        // Initial frame + hover over measure 2.
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view);
+        time += 0.016;
+        let hovered_before = run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view).hovered;
+        assert_eq!(hovered_before.map(|h| h.1), Some(2));
+
+        // Scroll horizontally over MEASURES.
+        time += 0.016;
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe), wheel(vec2(-200.0, 0.0))], &song, &view);
+        settle(&ctx, &mut time, size, &song, &view);
+
+        // Hovered measure advances and its rect stays inside the right pane.
+        time += 0.016;
+        let hovered_after = run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view).hovered;
+        let (ti, mi, rect) = hovered_after.expect("measure should be hovered after horizontal scroll");
+        assert_eq!(ti, 0);
+        assert!(mi > 2, "expected measure index > 2 after horizontal scroll, got {mi}");
+        assert!(
+            rect.min.x >= row_x(col::MEASURES) - 1.0 && rect.max.x <= size.x - MARGIN_X as f32 + 1.0,
+            "unexpected hovered rect: {rect:?}"
+        );
+
+        // Left pane stays fixed: clicking the narrow M pill at col::MUTE + 8.0 still toggles track 0 mute.
+        time += 0.016;
+        let actions = run_frame(&ctx, time, size, click(pos2(row_x(col::MUTE + 8.0), row_center_y(0))), &song, &view).actions;
+        assert!(actions.iter().any(|a| matches!(a, PanelAction::TrackMute(0, true))), "expected TrackMute(0, true) on unshifted M pill");
+    }
+
+    #[test]
+    fn scroll_over_left_pane_does_not_scroll_horizontally() {
+        let ctx = egui::Context::default();
+        let song = make_song(2, 200);
+        let view = default_view();
+        let size = vec2(900.0, 200.0);
+        let mut time = 0.0;
+        let left_probe = pos2(row_x(col::NAME + 20.0), row_center_y(0));
+        let pan_edge_probe = pos2(row_x(col::MEASURES - 6.0), row_center_y(0));
+        let measure_probe = pos2(row_x(col::MEASURES + 25.0), row_center_y(0));
+
+        run_frame(&ctx, time, size, Vec::new(), &song, &view);
+        // Send both horizontal and vertical wheel events over the left pane.
+        time += 0.016;
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(left_probe), wheel(vec2(-200.0, -200.0))], &song, &view);
+        settle(&ctx, &mut time, size, &song, &view);
+
+        // Fresh context: send vertical wheel over the rightmost 12px of PAN (inside the panel margin width)
+        // and verify smooth_scroll_delta.y was NOT rewritten into horizontal scroll.
+        let pan_ctx = egui::Context::default();
+        let mut pan_time = 0.0;
+        run_frame(&pan_ctx, pan_time, size, Vec::new(), &song, &view);
+        pan_time += 0.016;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            time: Some(pan_time),
+            events: vec![Event::PointerMoved(pan_edge_probe), wheel(vec2(0.0, -200.0))],
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut delta_after = egui::Vec2::ZERO;
+        let mut output = pan_ctx.run_ui(input, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(MARGIN_X, MARGIN_Y)).show(ui, |ui| {
+                tracks(ui, &song, &view, &mut actions);
+            });
+            delta_after = ui.input(|i| i.smooth_scroll_delta);
+        });
+        output.textures_delta.clear();
+        assert_eq!(delta_after.x, 0.0, "vertical wheel over PAN edge must not be rewritten to horizontal scroll");
+        assert!(delta_after.y < 0.0, "expected vertical scroll delta to remain untouched on PAN edge, got {delta_after:?}");
+
+        // MEASURES horizontal scroll stays at 0 (probe still hits measure 2).
+        time += 0.016;
+        let hovered = run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view).hovered;
+        assert_eq!(hovered.map(|h| (h.0, h.1)), Some((0, 2)));
+    }
+
+    #[test]
+    fn vertical_wheel_over_measures_scrolls_horizontally_when_tracks_fit() {
+        let ctx = egui::Context::default();
+        let song = make_song(2, 200);
+        let view = default_view();
+        let size = vec2(900.0, 200.0);
+        let mut time = 0.0;
+        let measure_probe = pos2(row_x(col::MEASURES + 25.0), row_center_y(0));
+
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view);
+        time += 0.016;
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe), wheel(vec2(0.0, -200.0))], &song, &view);
+        settle(&ctx, &mut time, size, &song, &view);
+
+        time += 0.016;
+        let hovered = run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view).hovered;
+        let (ti, mi, _) = hovered.expect("expected hovered measure");
+        assert_eq!(ti, 0, "vertical scroll should not have scrolled tracks when they fit");
+        assert!(mi > 2, "expected vertical wheel over MEASURES to scroll horizontally, got measure {mi}");
+    }
+
+    #[test]
+    fn vertical_scroll_keeps_left_and_measures_aligned() {
+        let ctx = egui::Context::default();
+        let song = make_song(15, 200);
+        let view = default_view();
+        let size = vec2(900.0, 140.0);
+        let mut time = 0.0;
+        let measure_probe = pos2(row_x(col::MEASURES + 25.0), row_center_y(1));
+        let left_probe = pos2(row_x(col::NAME + 10.0), row_center_y(1));
+
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe)], &song, &view);
+        // Scroll until a lower track's measure overview strip is under a probe Y.
+        time += 0.016;
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(measure_probe), wheel(vec2(0.0, -160.0))], &song, &view);
+        settle(&ctx, &mut time, size, &song, &view);
+
+        // Probe across the second row's height in case smooth scroll stopped between 14px overview strips.
+        let mut hit = None;
+        for dy in -8..=8 {
+            let y = row_center_y(1) + dy as f32;
+            time += 0.016;
+            let hovered = run_frame(&ctx, time, size, vec![Event::PointerMoved(pos2(measure_probe.x, y))], &song, &view).hovered;
+            if let Some(h) = hovered {
+                hit = Some((y, h));
+                break;
+            }
+        }
+        let (probe_y, (ti, mi, _)) = hit.expect("expected hovered measure after vertical scroll");
+        assert!(ti > 0, "expected vertical scroll to advance to a lower track, got {ti}");
+        assert_eq!(mi, 2, "expected vertical wheel not to scroll MEASURES horizontally when tracks overflow");
+
+        // Clicking the left pane at the exact same Y selects the exact same track.
+        time += 0.016;
+        let actions = run_frame(&ctx, time, size, click(pos2(left_probe.x, probe_y)), &song, &view).actions;
+        assert!(
+            actions.iter().any(|a| matches!(a, PanelAction::SelectTrack(selected) if *selected == ti)),
+            "expected left pane click to select track {ti}, got actions count {}",
+            actions.len()
+        );
+    }
+
+    #[test]
+    fn row_hover_highlights_both_panes() {
+        let ctx = egui::Context::default();
+        let song = make_song(3, 50);
+        let view = default_view();
+        let size = vec2(900.0, 180.0);
+        let mut time = 0.0;
+        let y = row_center_y(1); // unselected row
+        let left_x = row_x(col::NAME + 20.0);
+        let right_x = row_x(col::MEASURES + 25.0);
+
+        // Hover over the right pane and verify both halves paint the hover fill.
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(pos2(right_x, y))], &song, &view);
+        time += 0.016;
+        let shapes_r = run_frame(&ctx, time, size, vec![Event::PointerMoved(pos2(right_x, y))], &song, &view).shapes;
+        assert!(has_hover_fill(&shapes_r, left_x, y), "hovering MEASURES should highlight left half");
+        assert!(has_hover_fill(&shapes_r, right_x, y), "hovering MEASURES should highlight right half");
+
+        // Hover over the left pane and verify both halves paint the hover fill.
+        time += 0.016;
+        let shapes_l = run_frame(&ctx, time, size, vec![Event::PointerMoved(pos2(left_x, y))], &song, &view).shapes;
+        assert!(has_hover_fill(&shapes_l, left_x, y), "hovering left pane should highlight left half");
+        assert!(has_hover_fill(&shapes_l, right_x, y), "hovering left pane should highlight right half");
+    }
+
+    #[test]
+    fn narrow_right_pane_scrolls_to_last_measure() {
+        let ctx = egui::Context::default();
+        let n = 40;
+        let song = make_song(2, n);
+        let view = default_view();
+        // right_w = 32.0 (< egui's default min_scrolled_width of 64.0).
+        let size = vec2(col::MEASURES + 32.0 + (MARGIN_X as f32 * 2.0), 180.0);
+        let mut time = 0.0;
+        let probe = pos2(row_x(col::MEASURES + 16.0), row_center_y(0));
+
+        run_frame(&ctx, time, size, vec![Event::PointerMoved(probe)], &song, &view);
+        for _ in 0..5 {
+            time += 0.016;
+            run_frame(&ctx, time, size, vec![Event::PointerMoved(probe), wheel(vec2(-500.0, 0.0))], &song, &view);
+            settle(&ctx, &mut time, size, &song, &view);
+        }
+        // With measures_w = 408 and right_w = 32, max offset is 376, placing the last measure (39) at [14, 24].
+        let right_edge_probe = pos2(row_x(col::MEASURES + 19.0), row_center_y(0));
+        time += 0.016;
+        let hovered = run_frame(&ctx, time, size, vec![Event::PointerMoved(right_edge_probe)], &song, &view).hovered;
+        let (_, mi, _) = hovered.expect("expected hovered measure at end of narrow MEASURES viewport");
+        assert_eq!(mi, n - 1, "expected narrow MEASURES pane to reach last measure (n={n}), got {mi}");
+    }
+
+    #[test]
+    fn narrow_viewport_and_zero_measures_with_audio_render_without_panic() {
+        let ctx = egui::Context::default();
+        let song = make_song(3, 50);
+        let view = default_view();
+        let hovered = run_frame(&ctx, 0.0, vec2(300.0, 160.0), Vec::new(), &song, &view).hovered;
+        assert!(hovered.is_none());
+
+        // Zero measures + audio track with reveal_last.
+        let mut empty = Song::new_default();
+        empty.headers.clear();
+        for t in &mut empty.tracks {
+            t.measures.clear();
+        }
+        let audio_view = TrackListView {
+            selected: 0,
+            caret_measure: 0,
+            playing_measure: None,
+            hidden: Vec::new(),
+            audio: AudioRows {
+                tracks: vec![AudioRow {
+                    name: "Backing".into(),
+                    volume: 1.0,
+                    mute: false,
+                    solo: false,
+                    status: None,
+                    peaks: None,
+                    offset: 0.0,
+                }],
+                measure_times: Vec::new(),
+                reveal_last: true,
+            },
+        };
+        let hovered = run_frame(&ctx, 0.016, vec2(900.0, 160.0), Vec::new(), &empty, &audio_view).hovered;
+        assert!(hovered.is_none());
     }
 }

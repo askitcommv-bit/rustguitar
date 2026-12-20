@@ -1,6 +1,7 @@
 //! The window chrome: one slim top bar (menus · transport · view toggles)
 //! and a quiet status bar. Panels and the score live in `app.rs`.
 
+use super::menu_model::shortcut_label;
 use super::{App, clock};
 use crate::ui_kit::{Icon, Tokens, icons, widgets};
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
@@ -12,12 +13,14 @@ pub(super) const STATUS_BAR_HEIGHT: f32 = 26.0;
 /// Fixed parts of the top bar that are not measured (logical points).
 const BRAND_W: f32 = 32.0;
 const UNDO_W: f32 = 72.0;
+#[cfg(not(target_os = "macos"))]
 const MENU_BUTTON_W: f32 = 30.0;
 const GAP: f32 = 16.0;
 
 /// Layout memory of the top bar: widths measured last frame decide this
 /// frame's arrangement (0 = not measured yet).
 pub(super) struct ChromeState {
+    #[cfg(not(target_os = "macos"))]
     menus_w: f32,
     /// Transport as last drawn, to centre it.
     transport_w: f32,
@@ -42,6 +45,7 @@ pub(super) struct ChromeState {
 impl Default for ChromeState {
     fn default() -> Self {
         ChromeState {
+            #[cfg(not(target_os = "macos"))]
             menus_w: 0.0,
             transport_w: 0.0,
             transport_full_w: 0.0,
@@ -64,10 +68,14 @@ impl App {
         let est = |measured: f32, guess: f32| if measured > 0.0 { measured } else { guess };
         let fixed = BRAND_W + UNDO_W + est(self.chrome.right_w, 230.0) + 2.0 * GAP;
         let transport_full = est(self.chrome.transport_full_w, 600.0);
+        #[cfg(not(target_os = "macos"))]
         let inline_menus = fixed + est(self.chrome.menus_w, 520.0) + transport_full <= full.width();
+        #[cfg(not(target_os = "macos"))]
         let compact = !inline_menus && fixed + MENU_BUTTON_W + transport_full > full.width();
+        #[cfg(target_os = "macos")]
+        let compact = fixed + transport_full > full.width();
 
-        // left: brand, menus, undo/redo
+        // left: brand, menus (non-macOS), undo/redo
         let left = ui
             .scope_builder(row(full, Layout::left_to_right(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -77,21 +85,24 @@ impl App {
                 let t = Tokens::of(ui);
                 let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                 icons::paint(ui.painter(), r.shrink(3.0), Icon::Pick, t.accent);
-                ui.add_space(4.0);
-                if inline_menus {
-                    let x0 = ui.cursor().min.x;
-                    self.menus(ui);
-                    self.chrome.menus_w = ui.cursor().min.x - x0;
-                } else {
-                    let r = widgets::icon_button(ui, Icon::Menu, "Menu");
-                    egui::Popup::menu(&r).show(|ui| self.menus(ui));
+                #[cfg(not(target_os = "macos"))]
+                {
+                    ui.add_space(4.0);
+                    if inline_menus {
+                        let x0 = ui.cursor().min.x;
+                        self.menus(ui);
+                        self.chrome.menus_w = ui.cursor().min.x - x0;
+                    } else {
+                        let r = widgets::icon_button(ui, Icon::Menu, "Menu");
+                        egui::Popup::menu(&r).show(|ui| self.menus(ui));
+                    }
                 }
                 widgets::divider(ui);
-                if widgets::icon_button_enabled(ui, self.doc.can_undo(), Icon::Undo, "Undo (Ctrl+Z)").clicked() {
+                if widgets::icon_button_enabled(ui, self.doc.can_undo(), Icon::Undo, &shortcut_label("Undo (Ctrl+Z)")).clicked() {
                     self.doc.undo();
                     self.after_edit();
                 }
-                if widgets::icon_button_enabled(ui, self.doc.can_redo(), Icon::Redo, "Redo (Ctrl+Y)").clicked() {
+                if widgets::icon_button_enabled(ui, self.doc.can_redo(), Icon::Redo, &shortcut_label("Redo (Ctrl+Y)")).clicked() {
                     self.doc.redo();
                     self.after_edit();
                 }
@@ -140,7 +151,7 @@ impl App {
                 self.playback.play_from(&self.doc.song, rev, 0, 0);
             }
         }
-        if widgets::icon_button(ui, Icon::PrevBar, "Previous measure (Ctrl+←)").clicked() {
+        if widgets::icon_button(ui, Icon::PrevBar, &shortcut_label("Previous measure (Ctrl+←)")).clicked() {
             let song = self.doc.song.clone();
             self.editor.move_measure(&song, -1);
         }
@@ -153,7 +164,7 @@ impl App {
         if widgets::icon_button(ui, Icon::Stop, "Stop (Esc)").clicked() {
             self.stop();
         }
-        if widgets::icon_button(ui, Icon::NextBar, "Next measure (Ctrl+→)").clicked() {
+        if widgets::icon_button(ui, Icon::NextBar, &shortcut_label("Next measure (Ctrl+→)")).clicked() {
             let song = self.doc.song.clone();
             self.editor.move_measure(&song, 1);
         }
@@ -307,7 +318,11 @@ impl App {
     /// the button pulses on every beat (stronger on the downbeat).
     fn metronome_button(&mut self, ui: &mut Ui) {
         let mut met = self.playback.metronome;
-        let tip = format!("Metronome (Ctrl+M), volume {:.0}%. Right-click for volume.", self.playback.metronome_volume * 100.0);
+        let tip = format!(
+            "Metronome ({}), volume {:.0}%. Right-click for volume.",
+            super::menu_model::metronome_shortcut(),
+            self.playback.metronome_volume * 100.0
+        );
         let r = widgets::icon_toggle(ui, &mut met, Icon::Metronome, &tip);
         if r.changed() {
             self.playback.set_metronome(met);
@@ -386,7 +401,7 @@ impl App {
                 }
             }
             let mut tuner_open = self.tuner.open;
-            if ui.checkbox(&mut tuner_open, "Tuner (Ctrl+T)").changed() {
+            if ui.checkbox(&mut tuner_open, shortcut_label("Tuner (Ctrl+T)")).changed() {
                 self.toggle_tuner();
             }
             let mut lyrics_open = self.lyrics_panel.open;

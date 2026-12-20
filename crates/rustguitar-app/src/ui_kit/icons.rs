@@ -16,6 +16,7 @@ pub enum Icon {
     Loop,
     Undo,
     Redo,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Menu,
     Notation,
     Tab,

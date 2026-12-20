@@ -334,7 +334,12 @@ pub fn show(ctx: &Context, dialog: &mut Dialog, close: &mut bool, tunings: &mut 
                 Dialog::Shortcuts => {
                     egui::Grid::new("keys").num_columns(2).striped(true).show(ui, |ui| {
                         for (k, d) in SHORTCUTS {
-                            ui.monospace(*k);
+                            let label = if *k == "Ctrl+M" {
+                                std::borrow::Cow::Borrowed(crate::app::metronome_shortcut())
+                            } else {
+                                crate::app::shortcut_label(k)
+                            };
+                            ui.monospace(label);
                             ui.label(*d);
                             ui.end_row();
                         }

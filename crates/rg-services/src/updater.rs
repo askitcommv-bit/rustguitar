@@ -13,7 +13,7 @@
 //! and leave downloading the source and rebuilding to the user.
 
 use crate::install::{self, Staged};
-use crate::release::{self, ReleaseInfo};
+use crate::release::{self, AssetKind, ReleaseInfo};
 use crate::store;
 use crate::version::Version;
 use crate::{Waker, http};
@@ -39,10 +39,13 @@ pub struct UpdaterConfig {
     pub default_repo: String,
     /// Environment variable that overrides `default_repo` (for testing against a fork).
     pub repo_env_var: String,
-    /// How release executables are named: `"RustGuitar-v"` for `RustGuitar-v0.1.2.exe`.
+    /// How release executables are named: `"RustGuitar-v"` for `RustGuitar-v0.1.2.exe`
+    /// or `RustGuitar-v0.1.2-macOS.zip`.
     pub exe_prefix: String,
-    /// Whether this build downloads and installs updates itself (the Windows release exe).
-    /// When false the updater only checks: releases need no exe and nothing is downloaded.
+    /// Which downloadable release asset this build expects.
+    pub asset_kind: AssetKind,
+    /// Whether this build downloads and installs updates itself (Windows `.exe` or macOS `.app`).
+    /// When false the updater only checks: releases need no download asset and nothing is downloaded.
     pub self_update: bool,
     pub user_agent: String,
     /// Where the last check's answer is cached; `None` disables the cache.
@@ -239,7 +242,8 @@ impl Updater {
     /// user chose "Download & restart" or "Restart now".
     pub fn apply_on_exit(&self) {
         let Some(staged) = self.staged.lock().ok().and_then(|mut s| s.take()) else { return };
-        let script = format!("{}-apply-update.cmd", self.config.product_name.to_ascii_lowercase());
+        let ext = if cfg!(windows) { "cmd" } else { "sh" };
+        let script = format!("{}-apply-update.{ext}", self.config.product_name.to_ascii_lowercase());
         if let Err(e) = install::spawn_apply(&staged, &script, self.relaunch) {
             log::error!("installing the update: {e}");
         }
@@ -294,6 +298,7 @@ fn run_check(config: &UpdaterConfig, mode: CheckMode) -> Option<UpdateStatus> {
             && cache.current_version == config.current_version
             && cache.repo == repo
             && now.saturating_sub(cache.checked_at_ms) < BACKGROUND_CHECK_EVERY_MS
+            && !(config.self_update && matches!(&cache.latest, Some(r) if r.asset_url.is_empty()))
         {
             return Some(status_for(config, cache.latest, cache.checked_at_ms));
         }
@@ -343,7 +348,10 @@ fn fetch_latest(repo: &str, config: &UpdaterConfig) -> Result<Option<ReleaseInfo
             Err("GitHub's limit on update checks was reached; please try again in an hour.".into())
         }
         s if !resp.is_success() => Err(format!("GitHub answered with HTTP {s}.")),
-        _ => release::parse_release(&resp.body, repo, config.self_update.then_some(config.exe_prefix.as_str())).map(Some),
+        _ => {
+            let kind = if config.self_update { config.asset_kind } else { AssetKind::None };
+            release::parse_release(&resp.body, repo, kind, &config.exe_prefix).map(Some)
+        }
     }
 }
 
@@ -353,22 +361,39 @@ pub fn is_repo_slug(s: &str) -> bool {
     matches!(s.split_once('/'), Some((owner, name)) if ok(owner) && ok(name) && name != "." && name != "..")
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn staging_name(config: &UpdaterConfig) -> String {
     format!("{}-update-staging.exe", config.product_name)
 }
 
-/// Removes a staging file left by an update that never got installed (the app crashed).
+fn macos_staging_dir_name(config: &UpdaterConfig) -> String {
+    format!(".{}-update-staging", config.product_name)
+}
+
+/// Removes staging files/directories left by an update that never got installed (the app crashed).
 fn remove_stale_staging(config: &UpdaterConfig) {
-    let name = staging_name(config);
-    let mut candidates = vec![std::env::temp_dir().join(&name)];
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        candidates.push(dir.join(&name));
+    let exe_name = staging_name(config);
+    let mac_dir = macos_staging_dir_name(config);
+    let mut files = vec![std::env::temp_dir().join(&exe_name)];
+    let mut dirs = vec![std::env::temp_dir().join(&mac_dir)];
+    if let Ok(current) = std::env::current_exe() {
+        if let Some(dir) = current.parent() {
+            files.push(dir.join(&exe_name));
+            dirs.push(dir.join(&mac_dir));
+        }
+        if let Some(parent) = install::macos_app_bundle(&current).and_then(|b| b.parent().map(Path::to_path_buf)) {
+            dirs.push(parent.join(&mac_dir));
+        }
     }
-    for path in candidates {
+    for path in files {
         let _ = std::fs::remove_file(path);
+    }
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
+#[cfg(windows)]
 fn download_and_verify(ctx: &ThreadContext, info: &ReleaseInfo) -> Result<Staged, String> {
     let current = std::env::current_exe().map_err(|e| format!("Couldn't find RustGuitar's own program file: {e}"))?;
     let dir = current.parent().ok_or("Couldn't find RustGuitar's folder.")?;
@@ -383,10 +408,13 @@ fn download_and_verify(ctx: &ThreadContext, info: &ReleaseInfo) -> Result<Staged
             (p, f, false)
         }
     };
-    let result = download_into(ctx, info, file, &staging).map(|()| {
+    let result = stream_download(ctx, info, file).and_then(|downloaded| {
+        ctx.set(progress(info, downloaded, downloaded, Phase::Verifying));
+        install::verify_exe(&staging)?;
+        verify_sha256(ctx, info, downloaded, &staging)?;
         let (target, delete_old) = install::resolve_target(&current, dir_writable, &ctx.config.exe_prefix, &info.asset_name);
         ctx.set(progress(info, info.asset_size, info.asset_size, Phase::Preparing));
-        Staged { staging: staging.clone(), target, old: delete_old.then(|| current.clone()) }
+        Ok(Staged { staging: staging.clone(), target, old: delete_old.then(|| current.clone()), cleanup_dir: None })
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&staging);
@@ -394,11 +422,49 @@ fn download_and_verify(ctx: &ThreadContext, info: &ReleaseInfo) -> Result<Staged
     result
 }
 
+#[cfg(target_os = "macos")]
+fn download_and_verify(ctx: &ThreadContext, info: &ReleaseInfo) -> Result<Staged, String> {
+    let current = std::env::current_exe().map_err(|e| format!("Couldn't find RustGuitar's own program file: {e}"))?;
+    let bundle = install::validate_macos_bundle_location(&current)?;
+    let parent = bundle.parent().ok_or("Couldn't find the folder containing RustGuitar.app.")?;
+    let stage_dir = parent.join(macos_staging_dir_name(&ctx.config));
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    std::fs::create_dir(&stage_dir).map_err(|_| {
+        format!(
+            "Can't write to {} to install the update. Move RustGuitar.app to a writable Applications folder or download the update from GitHub.",
+            parent.display()
+        )
+    })?;
+    let zip_path = stage_dir.join("update.zip");
+    let result = (|| {
+        let file = File::create(&zip_path).map_err(|e| format!("Couldn't create the download file: {e}"))?;
+        let downloaded = stream_download(ctx, info, file)?;
+        // Verify checksum before unpacking the archive.
+        verify_sha256(ctx, info, downloaded, &zip_path)?;
+        ctx.set(progress(info, downloaded, downloaded, Phase::Verifying));
+        let app_bundle = install::unpack_and_verify_macos_app(&zip_path, &stage_dir, "rustguitar")?;
+        let _ = std::fs::remove_file(&zip_path);
+        ctx.set(progress(info, info.asset_size, info.asset_size, Phase::Preparing));
+        Ok(Staged { staging: app_bundle, target: bundle, old: None, cleanup_dir: Some(stage_dir.clone()) })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+    }
+    result
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn download_and_verify(_ctx: &ThreadContext, _info: &ReleaseInfo) -> Result<Staged, String> {
+    Err("Self-updating is only supported on Windows and macOS.".into())
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn progress(info: &ReleaseInfo, downloaded: u64, total: u64, phase: Phase) -> UpdateStatus {
     UpdateStatus::Downloading { info: info.clone(), downloaded, total, phase }
 }
 
-fn download_into(ctx: &ThreadContext, info: &ReleaseInfo, file: File, staging: &Path) -> Result<(), String> {
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn stream_download(ctx: &ThreadContext, info: &ReleaseInfo, file: File) -> Result<u64, String> {
     let mut out = BufWriter::new(file);
     let total = std::cell::Cell::new(info.asset_size);
     let mut downloaded = 0u64;
@@ -433,9 +499,11 @@ fn download_into(ctx: &ThreadContext, info: &ReleaseInfo, file: File, staging: &
     if info.asset_size > 0 && downloaded != info.asset_size {
         return Err(format!("The download is incomplete ({downloaded} of {} bytes); nothing was changed.", info.asset_size));
     }
-    ctx.set(progress(info, downloaded, downloaded, Phase::Verifying));
-    install::verify_exe(staging)?;
+    Ok(downloaded)
+}
 
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn verify_sha256(ctx: &ThreadContext, info: &ReleaseInfo, downloaded: u64, path: &Path) -> Result<(), String> {
     if let Some(sha_url) = &info.sha256_url {
         ctx.set(progress(info, downloaded, downloaded, Phase::VerifyingChecksum));
         let req = http::Request { url: sha_url, user_agent: &ctx.config.user_agent, headers: &[], timeout_ms: 15_000 };
@@ -445,7 +513,7 @@ fn download_into(ctx: &ThreadContext, info: &ReleaseInfo, file: File, staging: &
         }
         let expected = release::parse_sha256_text(&String::from_utf8_lossy(&resp.body), &info.asset_name)
             .ok_or("The release's checksum file has no SHA-256 for this download.")?;
-        let actual = crate::sha256::file_hex(staging).map_err(|e| format!("Couldn't read the download: {e}"))?;
+        let actual = crate::sha256::file_hex(path).map_err(|e| format!("Couldn't read the download: {e}"))?;
         if actual != expected {
             return Err(format!(
                 "The download doesn't match the release's SHA-256 (expected {}…, got {}…); nothing was changed.",
@@ -468,6 +536,7 @@ mod tests {
             default_repo: "owner/rustguitar".into(),
             repo_env_var: "RG_SERVICES_TEST_UNSET_REPO_VAR".into(),
             exe_prefix: "RustGuitar-v".into(),
+            asset_kind: AssetKind::WindowsExe,
             self_update: true,
             user_agent: "RustGuitar/test".into(),
             cache_path: cache,
@@ -481,7 +550,7 @@ mod tests {
             notes: String::new(),
             html_url: String::new(),
             asset_name: format!("RustGuitar-v{v}.exe"),
-            asset_url: String::new(),
+            asset_url: format!("https://example.com/RustGuitar-v{v}.exe"),
             asset_size: 0,
             sha256_url: None,
         }

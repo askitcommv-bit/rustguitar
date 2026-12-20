@@ -429,7 +429,8 @@ impl ScoreView {
             resp.context_menu(|ui| {
                 let selected = f.selection.is_some();
                 let mut pick = |ui: &mut egui::Ui, enabled: bool, label: &str, shortcut: &str, cmd: ScoreCommand| {
-                    if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+                    let sc = crate::app::shortcut_label(shortcut);
+                    if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(sc.as_ref())).clicked() {
                         action = Some(ScoreAction::Command(cmd));
                         ui.close();
                     }

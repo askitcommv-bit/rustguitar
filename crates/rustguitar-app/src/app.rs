@@ -9,7 +9,10 @@ mod chords;
 mod chrome;
 mod font_tip;
 mod lyrics;
+#[cfg(target_os = "macos")]
+mod macos_menu;
 mod mapping;
+mod menu_model;
 mod menus;
 mod practice;
 mod print;
@@ -18,6 +21,7 @@ mod tuner;
 
 pub use audio_export::AudioExportPrefs;
 pub use audio_tracks::SongAudio;
+pub(crate) use menu_model::{metronome_shortcut, shortcut_label};
 pub use tuner::TunerPrefs;
 
 use crate::dialogs::{self, Dialog, DialogResult};
@@ -152,6 +156,9 @@ pub struct App {
     printing: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     /// Cross-platform open/save file dialogs (rfd on desktop, Android SAF on Android).
     files: crate::file_dialog::FileDialogs,
+    /// Native macOS menu bar (installed in `App::new`).
+    #[cfg(target_os = "macos")]
+    mac_menu: Option<macos_menu::MacMenu>,
     /// Developer screenshots (cargo feature `snapshot`).
     #[cfg(feature = "snapshot")]
     snapshot: Option<crate::snapshot::Snapshot>,
@@ -247,9 +254,19 @@ impl App {
             amp: Default::default(),
             audio: Default::default(),
             files: crate::file_dialog::FileDialogs::new(),
+            #[cfg(target_os = "macos")]
+            mac_menu: None,
             #[cfg(feature = "snapshot")]
             snapshot: crate::snapshot::Snapshot::from_env(),
         };
+        #[cfg(target_os = "macos")]
+        {
+            let initial = app.menu_state(tg_player::list_ports(), crate::midi_in::MidiIn::ports());
+            match macos_menu::MacMenu::install(&cc.egui_ctx, initial) {
+                Ok(menu) => app.mac_menu = Some(menu),
+                Err(e) => log::warn!("macOS menu bar: {e}"),
+            }
+        }
         if let Some(p) = open {
             app.open_path(&p);
         }
@@ -935,8 +952,20 @@ impl App {
         if shortcut(ctrl, Key::P) {
             self.open_print();
         }
+        if shortcut(ctrl | Modifiers::SHIFT, Key::S) {
+            self.save(true);
+        }
         if shortcut(ctrl, Key::S) {
             self.save(false);
+        }
+        if shortcut(ctrl, Key::Equals) {
+            self.score.zoom = (self.score.zoom + 0.1).clamp(0.5, 2.5);
+        }
+        if shortcut(ctrl, Key::Minus) {
+            self.score.zoom = (self.score.zoom - 0.1).clamp(0.5, 2.5);
+        }
+        if shortcut(ctrl, Key::Num0) {
+            self.score.zoom = 1.0;
         }
         if shortcut(ctrl, Key::O) {
             self.guard_discard(AfterDiscard::Open(None));
@@ -944,7 +973,12 @@ impl App {
         if shortcut(ctrl, Key::N) {
             self.guard_discard(AfterDiscard::New);
         }
-        if shortcut(ctrl, Key::M) {
+        // `Cmd+M` minimizes the window on macOS, so Metronome uses `Control+M` there.
+        #[cfg(target_os = "macos")]
+        let met_toggle = shortcut(Modifiers::CTRL, Key::M);
+        #[cfg(not(target_os = "macos"))]
+        let met_toggle = shortcut(ctrl, Key::M);
+        if met_toggle {
             let on = !self.playback.metronome;
             self.playback.set_metronome(on);
         }
@@ -1629,6 +1663,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t0 = std::time::Instant::now();
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        self.poll_and_sync_macos_menu(&ctx);
         self.poll_midi(&ctx);
         self.handle_keys(&ctx);
 
